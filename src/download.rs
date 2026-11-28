@@ -28,7 +28,10 @@ fn args(root: &Path, folder: &str, url: &str) -> Vec<String> {
     let out = root.join(folder).join("%(playlist_index)s - %(title)s.%(ext)s");
     let archive = root.join(".orbit_dl_archive");
     let flags = ["-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata", "--embed-thumbnail"];
-    let flags = flags.into_iter().chain(["--convert-thumbnails", "png", "--yes-playlist", "--newline", "--download-archive"]);
+    // jpg, not png: plenty of DAP firmware links only JPG/BMP image decoders
+    // (the Snowsky Echo Mini is one), so a PNG cover embeds as valid ID3 and
+    // then silently never displays on the device.
+    let flags = flags.into_iter().chain(["--convert-thumbnails", "jpg", "--yes-playlist", "--newline", "--download-archive"]);
     let mut v: Vec<String> = flags.map(String::from).collect();
     v.extend([archive.to_string_lossy().into_owned(), "-o".into(), out.to_string_lossy().into_owned()]);
     // "--": a URL starting with "-" must not be read as an option
@@ -81,6 +84,7 @@ mod tests {
         let after = |flag: &str| &a[a.iter().position(|x| x == flag).unwrap() + 1];
         assert!(a.contains(&"-x".to_string()));
         assert_eq!(after("--audio-format"), "mp3");
+        assert_eq!(after("--convert-thumbnails"), "jpg");
         assert_eq!(after("-o"), "/music/Lofi Mix/%(playlist_index)s - %(title)s.%(ext)s");
         assert_eq!(after("--download-archive"), "/music/.orbit_dl_archive");
         assert_eq!(a[a.len() - 2..], ["--", "-https://x.test/p"]);
