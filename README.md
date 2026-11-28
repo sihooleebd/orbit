@@ -40,8 +40,16 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
 
 ## Install
 
+**Homebrew** (macOS and Linuxbrew) — pulls in the system libraries for you:
+
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit
+brew install sihooleebd/tap/orbit
+```
+
+**Cargo:**
+
+```sh
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.2.0
 ```
 
 Or from a local clone (re-run to update):
@@ -50,7 +58,8 @@ Or from a local clone (re-run to update):
 cargo install --path .          # puts `orbit` in ~/.cargo/bin
 ```
 
-**Linux** also needs the ALSA and D-Bus development packages:
+**Linux**, when building with cargo, also needs the ALSA and D-Bus development
+packages (Homebrew handles these itself):
 
 ```sh
 sudo apt install libasound2-dev libdbus-1-dev pkg-config        # Debian/Ubuntu
