@@ -188,6 +188,10 @@ fn run_tui(cli: &Cli, cfg: Config, config_warnings: Vec<String>, paths: Paths) -
     let mut app = App::new(cfg, paths, cli).inspect_err(|_| notify::terminal_title_end())?;
     app.add_config_warnings(config_warnings);
     let mut terminal = ratatui::try_init().inspect_err(|_| restore_terminal())?;
+    // kitty / sixel / iTerm2 for full-resolution cover art: asked now, before anything reads stdin
+    if let Ok(picker) = ratatui_image::picker::Picker::from_query_stdio() {
+        app.art.use_graphics(picker);
+    }
     // pasted text arrives as one Event::Paste (app.rs inserts it into the open input) instead of keys
     let _ = execute!(io::stdout(), EnableBracketedPaste);
     install_panic_hook(crash_log);

@@ -1,5 +1,6 @@
-//! Album art: embedded pictures or cover images in the track's folder, drawn with truecolor
-//! half-block characters (each cell = 2 vertical pixels), with a generated placeholder otherwise.
+//! Album art: embedded pictures or cover images in the track's folder, drawn at full resolution with
+//! the terminal's graphics protocol (kitty, sixel, iTerm2) when it has one, else with truecolor
+//! half-block characters (each cell = 2 vertical pixels); a generated placeholder without a cover.
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::io::{BufRead, Cursor, Seek};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, ImageReader, Limits, Rgb, RgbImage, Rgba, RgbaImage};
 use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
@@ -15,6 +16,10 @@ use lofty::probe::Probe;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
+use ratatui::widgets::Widget;
+use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::protocol::Protocol;
+use ratatui_image::{Image, Resize};
 
 use crate::library::{Track, TrackId};
 use crate::lyrics::find_files;
@@ -318,6 +323,20 @@ pub struct ArtCache {
     scaled: Option<Scaled>,
     /// The new track's cover and its dominant color, being decoded in the background (see `poll`).
     loading: Option<Receiver<(Option<RgbImage>, Option<Color>)>>,
+    /// The terminal's graphics protocol, when it has one (see `use_graphics`).
+    picker: Option<Picker>,
+    graphic: Option<Graphic>,
+}
+
+/// The art last drawn with a graphics protocol.
+struct Graphic {
+    /// Its pixel size, the background it was padded with and (placeholders only) its accent.
+    key: (u32, u32, Color, Option<Color>),
+    proto: Protocol,
+    /// The first cell as first drawn. With kitty it carries the image itself, which ratatui-image
+    /// hands out only once; putting it back on every draw makes the terminal get the image again
+    /// whenever that cell is repainted (after an overlay covered it, ctrl+l, a resume).
+    first: Option<String>,
 }
 
 /// The image last drawn.
@@ -330,6 +349,11 @@ struct Scaled {
 impl ArtCache {
     pub fn new() -> ArtCache {
         ArtCache::default()
+    }
+
+    /// Draw with the terminal's graphics protocol from now on, unless it has none (half blocks).
+    pub fn use_graphics(&mut self, picker: Picker) {
+        self.picker = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(picker);
     }
 
     /// Switch to `track` (no-op if unchanged). Its cover is decoded on a background thread (a big
@@ -358,6 +382,7 @@ impl ArtCache {
             self.cover = None;
             self.dominant = None;
             self.scaled = None;
+            self.graphic = None;
         }
     }
 
@@ -368,6 +393,7 @@ impl ArtCache {
         self.cover = cover;
         self.dominant = dominant;
         self.scaled = None;
+        self.graphic = None;
         true
     }
 
@@ -384,6 +410,9 @@ impl ArtCache {
     /// changes. Areas under 4x2 cells draw nothing.
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
         let area = area.intersection(buf.area);
+        if self.picker.is_some() {
+            return self.render_graphic(area, buf, theme);
+        }
         let rect = self.art_rect(area);
         if rect.is_empty() {
             return;
@@ -419,6 +448,40 @@ impl ArtCache {
         }
     }
 
+    /// `render` with a graphics protocol: the art fitted into all of `area` at the font's pixel size
+    /// and centered to the pixel, padded with the theme's background (transparent when unknown).
+    fn render_graphic(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
+        let Some(picker) = &self.picker else { return };
+        if area.width < 4 || area.height < 2 {
+            return;
+        }
+        let font = picker.font_size();
+        let (cw, ch) = (u32::from(area.width) * u32::from(font.width), u32::from(area.height) * u32::from(font.height));
+        let key = (cw, ch, theme.bg, self.cover.is_none().then_some(theme.accent));
+        if self.graphic.as_ref().is_none_or(|g| g.key != key) {
+            let (w, h) = fit(self.cover.as_ref().map_or((1, 1), |c| c.dimensions()), (cw, ch));
+            let art = match &self.cover {
+                Some(cover) => imageops::resize(cover, w, h, FilterType::CatmullRom),
+                None => placeholder(&self.seed, w, h, theme),
+            };
+            let pad = match theme.bg {
+                Color::Rgb(r, g, b) => Rgba([r, g, b, 255]),
+                _ => Rgba([0; 4]),
+            };
+            let mut canvas = RgbaImage::from_pixel(cw, ch, pad);
+            imageops::overlay(&mut canvas, &DynamicImage::from(art).into_rgba8(), i64::from((cw - w) / 2), i64::from((ch - h) / 2));
+            let Ok(proto) = picker.new_protocol(canvas.into(), area.as_size(), Resize::Fit(None)) else { return };
+            self.graphic = Some(Graphic { key, proto, first: None });
+        }
+        let Some(g) = &mut self.graphic else { return };
+        Image::new(&g.proto).render(area, buf);
+        let cell = &mut buf[(area.x, area.y)];
+        match &g.first {
+            Some(first) => drop(cell.set_symbol(first)),
+            None => g.first = Some(cell.symbol().to_string()),
+        }
+    }
+
     /// The cells `render` covers in `area` (empty when nothing would be drawn), e.g. to put the title
     /// right below the art.
     pub fn art_rect(&self, area: Rect) -> Rect {
@@ -434,13 +497,7 @@ impl ArtCache {
     /// Size in pixels (1 cell = 1 px wide, 2 px tall) of the art fitted into `area`: the cover's
     /// aspect ratio, square for the placeholder.
     fn pixel_size(&self, area: Rect) -> (u32, u32) {
-        let (bw, bh) = (u32::from(area.width), u32::from(area.height) * 2);
-        let (iw, ih) = self.cover.as_ref().map_or((1, 1), |c| c.dimensions());
-        if bw * ih <= bh * iw {
-            (bw, ((bw * ih + iw / 2) / iw).clamp(1, bh))
-        } else {
-            (((bh * iw + ih / 2) / ih).clamp(1, bw), bh)
-        }
+        fit(self.cover.as_ref().map_or((1, 1), |c| c.dimensions()), (u32::from(area.width), u32::from(area.height) * 2))
     }
 
     /// Most prominent vivid color of the cover (for ui.dynamic_accent).
@@ -448,6 +505,17 @@ impl ArtCache {
     /// Computed once per track; None without a cover or for a grayscale one.
     pub fn dominant_color(&self) -> Option<Color> {
         self.dominant
+    }
+}
+
+/// Size of an `iw` x `ih` image scaled to fit in `bw` x `bh`, keeping its aspect ratio.
+fn fit((iw, ih): (u32, u32), (bw, bh): (u32, u32)) -> (u32, u32) {
+    let (iw, ih) = (u64::from(iw), u64::from(ih));
+    let (w, h) = (u64::from(bw), u64::from(bh));
+    if w * ih <= h * iw {
+        (bw, ((w * ih + iw / 2) / iw).clamp(1, h) as u32)
+    } else {
+        (((h * iw + ih / 2) / ih).clamp(1, w) as u32, bh)
     }
 }
 
@@ -662,6 +730,27 @@ mod tests {
         let blue = Theme { accent: Color::Rgb(0, 0, 255), ..Theme::default() };
         let tinted = (0..12).map(|i| format!("seed {i}")).filter(|s| placeholder(s, 30, 30, &red) != placeholder(s, 30, 30, &blue)).count();
         assert!((3..12).contains(&tinted), "vinyl and ripples take the accent, notes don't: {tinted}");
+    }
+
+    #[test]
+    fn kitty_art_fills_the_area_and_is_resent_after_being_covered() {
+        let mut picker = Picker::halfblocks(); // 10x20 px cells
+        picker.set_protocol_type(ProtocolType::Kitty);
+        let mut art = ArtCache::new();
+        art.use_graphics(picker);
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 40, 20);
+        let draw = |art: &mut ArtCache| {
+            let mut buf = Buffer::empty(area);
+            art.render(area, &mut buf, &theme);
+            buf
+        };
+        let first = draw(&mut art);
+        let sent = first[(0, 0)].symbol();
+        assert!(sent.starts_with("\x1b_G") && sent.contains("s=400,v=400"), "full-resolution transmit in the first cell");
+        assert!(first[(39, 19)].symbol().starts_with('\u{10EEEE}'), "placeholders across the area");
+        // ratatui-image transmits once; the cache puts it back so a repaint of that cell re-sends it
+        assert_eq!(draw(&mut art)[(0, 0)].symbol(), sent);
     }
 
     #[test]

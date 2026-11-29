@@ -23,7 +23,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - A-B loop, sleep timer, speed 0.25×–4×
   - volume up to 150 %, ReplayGain, short fades on pause and resume
 - **10-band equalizer**: 14 presets plus custom curves. Changes apply live, without glitches.
-- **Now Playing**: album art in truecolor half-blocks (embedded or `cover.jpg`, with a generated placeholder otherwise). Synced `.lrc` lyrics highlight along with the song, with per-track timing offsets. Lyric files in Shift_JIS, EUC-JP, EUC-KR and GBK are decoded correctly.
+- **Now Playing**: album art at full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, truecolor half-blocks elsewhere (embedded or `cover.jpg`, with a generated placeholder otherwise). Synced `.lrc` lyrics highlight along with the song, with per-track timing offsets. Lyric files in Shift_JIS, EUC-JP, EUC-KR and GBK are decoded correctly.
 - **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
   - play next, enqueue, reorder, save the queue as a playlist
@@ -49,7 +49,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.2.0
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.2.1
 ```
 
 Or from a local clone (re-run to update):
