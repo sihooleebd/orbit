@@ -11,7 +11,7 @@ use ratatui::widgets::Widget;
 
 use super::text::{fit_spans, marquee, spans_width, truncate_spans, width};
 use super::widgets::{self, put};
-use crate::app::{App, Hit, Sleep};
+use crate::app::{App, Hit, Sleep, Tab};
 use crate::config::ProgressStyle;
 use crate::keymap::Action;
 use crate::library::fmt_duration;
@@ -30,7 +30,7 @@ pub fn height(app: &App, area: Rect) -> u16 {
 }
 
 /// Draws the bar; returns how many spectrum bands the mini visualizer shows (if it's visible).
-pub fn draw(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) -> Option<usize> {
+pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Option<usize> {
     if area.is_empty() {
         return None;
     }
@@ -50,6 +50,16 @@ pub fn draw(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) -> Option<us
         one_line(buf, app, inner, hit);
         return None;
     }
+    // the cover left of the two lines: only at full resolution (in half blocks it'd be 4x4 pixels),
+    // and not next to the big one in Now Playing
+    let inner = if app.show_art && app.art.has_graphics() && app.now_playing().is_some() && app.tab != Tab::NowPlaying && inner.width >= 60 {
+        const ART_W: u16 = 4;
+        app.art.render(Rect { width: ART_W, height: 2, ..inner }, buf, &app.theme);
+        Rect { x: inner.x + ART_W + 2, width: inner.width - ART_W - 2, ..inner }
+    } else {
+        inner
+    };
+    let app = &*app;
 
     let (top, bottom) = (inner.y, inner.y + 1);
     let w = inner.width;

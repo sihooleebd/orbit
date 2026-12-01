@@ -375,6 +375,8 @@ pub struct LibraryConfig {
     pub min_duration_secs: u32,
     /// Cache metadata between runs for instant startup.
     pub use_cache: bool,
+    /// Rescan in the background this often, in seconds (0 = only at startup and on request).
+    pub rescan_every_secs: u32,
 }
 
 impl Default for LibraryConfig {
@@ -388,6 +390,7 @@ impl Default for LibraryConfig {
             exclude: vec![".band/".into(), ".logicx/".into()],
             min_duration_secs: 0,
             use_cache: true,
+            rescan_every_secs: 60,
         }
     }
 }
@@ -692,11 +695,13 @@ pub struct LyricsConfig {
     pub dirs: Vec<String>,
     /// Global timing offset in milliseconds (positive = lyrics later).
     pub offset_ms: i32,
+    /// Look up lyrics on lrclib.net for tracks that have none.
+    pub online: bool,
 }
 
 impl Default for LyricsConfig {
     fn default() -> Self {
-        LyricsConfig { enabled: true, sidecar: true, embedded: true, dirs: Vec::new(), offset_ms: 0 }
+        LyricsConfig { enabled: true, sidecar: true, embedded: true, dirs: Vec::new(), offset_ms: 0, online: false }
     }
 }
 
@@ -772,6 +777,9 @@ exclude = [".band/", ".logicx/"]
 min_duration_secs = 0
 # Cache metadata between runs for instant startup (`orbit --rescan` re-reads every file once).
 use_cache = true
+# Pick up added, removed and retagged files by rescanning in the background this often, in
+# seconds. Only changed files are re-read. 0 = only at startup and with U (rescan).
+rescan_every_secs = 60
 
 [playback]
 # Startup volume in percent (0 to max_volume) when no session is restored.
@@ -916,6 +924,10 @@ embedded = true
 dirs = []
 # Timing offset in milliseconds (positive = lyrics later). Adjust per track with ( and ).
 offset_ms = 0
+# For tracks without lyrics, look them up on lrclib.net (this sends the artist, title, album and
+# length) and save them as <track>.lrc next to the file. L (fetch-lyrics) looks up the playing
+# track either way. Needs curl.
+online = false
 
 [eq]
 # 10-band graphic equalizer; the Equalizer tab edits it live (live edits are kept with the session).
@@ -972,9 +984,9 @@ enabled = true
 #   Queue       enqueue play-next enqueue-all remove move-up move-down clear-queue shuffle-queue
 #               radio
 #   Library     toggle-favorite add-to-playlist new-playlist rename-playlist save-queue cycle-sort
-#               reverse-sort cycle-browse-mode rescan download
+#               reverse-sort cycle-browse-mode rescan download edit-tags
 #   View        cycle-visualizer toggle-lyrics toggle-art lyrics-offset-up lyrics-offset-down
-#               cycle-theme toggle-time-display toggle-compact toggle-mini-visualizer
+#               fetch-lyrics cycle-theme toggle-time-display toggle-compact toggle-mini-visualizer
 #   Equalizer   eq-toggle eq-next-preset eq-prev-preset eq-reset
 #
 # Commands (also for the : command line and `orbit ctl`; quote names with spaces):

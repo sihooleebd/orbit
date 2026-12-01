@@ -8,7 +8,7 @@ use std::sync::atomic::{self, AtomicU64, AtomicUsize};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use lofty::config::{ParseOptions, ParsingMode};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::error::FileParseError;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -1153,6 +1153,75 @@ fn relative_folder(path: &Path, root: &Path) -> String {
     }
 }
 
+/// What the tag editor edits, in order: (label, tag key). The year is written as the recording
+/// date, the first of the keys it is read from.
+pub const TAG_FIELDS: [(&str, ItemKey); 7] = [
+    ("Title", ItemKey::TrackTitle),
+    ("Artist", ItemKey::TrackArtist),
+    ("Album", ItemKey::AlbumTitle),
+    ("Album artist", ItemKey::AlbumArtist),
+    ("Genre", ItemKey::Genre),
+    ("Year", ItemKey::RecordingDate),
+    ("Track", ItemKey::TrackNumber),
+];
+
+impl Track {
+    /// The values of [`TAG_FIELDS`] as orbit shows them (fallbacks included).
+    pub fn tag_values(&self) -> [String; 7] {
+        let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        let t = self;
+        [t.title.clone(), t.artist.clone(), t.album.clone(), t.album_artist.clone(), t.genre.clone(), num(t.year), num(t.track_no)]
+    }
+}
+
+/// Set tag fields of the file at `path`; an empty value removes the field. Values go into the
+/// file's main tag and the fields are cleared from its other tags (ID3v1, RIFF INFO …), so they
+/// read back as written.
+///
+/// The file is written as a copy that then replaces it: a decoder that has it open (the playing
+/// track) keeps reading the old one, and a failed write leaves it as it was. The copy's mtime is
+/// the old one plus a second: enough for the scan to re-read it, too little to move it in
+/// "Recently Added".
+pub fn write_tags(path: &Path, fields: &[(ItemKey, String)]) -> Result<(), String> {
+    // a symlink stays one: the file it points to is replaced
+    let path = &std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let read = || -> Result<TaggedFile, FileParseError> { Probe::open(path)?.guess_file_type()?.read() };
+    let mut file = read().map_err(|e| e.to_string())?;
+    let kinds: Vec<TagType> = file.tags().iter().map(Tag::tag_type).collect();
+    for kind in kinds {
+        let Some(tag) = file.tag_mut(kind) else { continue };
+        for (key, _) in fields {
+            tag.remove_key(*key);
+            if *key == ItemKey::RecordingDate {
+                tag.remove_key(ItemKey::Year);
+            }
+        }
+    }
+    if file.primary_tag().is_none() {
+        file.insert_tag(Tag::new(file.primary_tag_type()));
+    }
+    let tag = file.primary_tag_mut().ok_or("this file can't hold tags")?;
+    for (key, value) in fields.iter().filter(|(_, v)| !v.is_empty()) {
+        tag.insert_text(*key, value.clone());
+    }
+    let name = path.file_name().ok_or("not a file")?.to_string_lossy();
+    // hidden, so a scan running meanwhile doesn't pick it up
+    let tmp = path.with_file_name(format!(".{name}.orbit-tags"));
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        let modified = std::fs::metadata(path)?.modified()?;
+        std::fs::copy(path, &tmp)?;
+        let mut copy = std::fs::OpenOptions::new().read(true).write(true).open(&tmp)?;
+        file.save_to(&mut copy, WriteOptions::default())?;
+        copy.set_modified(modified + Duration::from_secs(1))?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 /// "3:07", "1:02:03"
 pub fn fmt_duration(d: Duration) -> String {
     let s = d.as_secs();
@@ -1263,6 +1332,29 @@ mod tests {
         assert_eq!((t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak), (Some(-6.54), Some(0.988547), Some(1.2), Some(1.0)));
         assert!(t.has_art && t.has_lyrics);
         assert_eq!((t.folder.as_str(), t.format.as_str()), (".", "WAV"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn writes_tags_in_place_of_the_file() {
+        let dir = temp("write");
+        let path = dir.join("x.wav");
+        wav(&path, 1, &[("INAM", "白日"), ("IART", "King Gnu"), ("ICRD", "2019")]);
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.push_picture(Picture::unchecked(b"\x89PNG\r\n\x1a\n".to_vec()).pic_type(PictureType::CoverFront).mime_type(MimeType::Png).build());
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let before = read_track(&path, &dir).unwrap();
+
+        write_tags(&path, &[(ItemKey::TrackArtist, "Daiki Tsuneta".into()), (ItemKey::RecordingDate, "2020".into())]).unwrap();
+        let t = read_track(&path, &dir).unwrap();
+        assert_eq!((t.title.as_str(), t.artist.as_str(), t.year), ("白日", "Daiki Tsuneta", Some(2020)), "the other tag's value is gone");
+        assert!(t.has_art, "the cover survives");
+        assert_eq!(t.mtime, before.mtime + 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+
+        write_tags(&path, &[(ItemKey::TrackArtist, String::new())]).unwrap();
+        assert_eq!(read_track(&path, &dir).unwrap().artist, UNKNOWN_ARTIST);
+        assert!(write_tags(&dir.join("missing.wav"), &[(ItemKey::TrackTitle, "x".into())]).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -354,9 +354,98 @@ impl Lyrics {
     }
 }
 
+/// lrclib.net asks apps to say who they are.
+const USER_AGENT: &str = concat!("orbit/", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
+
+/// An lrclib.net record.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Record {
+    synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
+    duration: f64,
+}
+
+impl Record {
+    /// The synced lyrics, else the plain ones: (text, synced).
+    fn text(self) -> Option<(String, bool)> {
+        let some = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+        some(self.synced_lyrics).map(|s| (s, true)).or_else(|| some(self.plain_lyrics).map(|s| (s, false)))
+    }
+}
+
+/// Lyrics for `track` from lrclib.net: its exact match (artist, title, album and length), else the
+/// search result for artist and title within 3 s of its length, synced ones first. Ok(None) when
+/// there are none. They are saved as "<file stem>.lrc" (".txt" when unsynced) next to the track,
+/// unless that file exists, so they load from disk next time. Blocks on curl: call it off the UI
+/// thread.
+pub fn fetch(track: &Track) -> Result<Option<Lyrics>, String> {
+    let (artist, title) = (("artist_name", track.artist.as_str()), ("track_name", track.title.as_str()));
+    let secs = track.duration.as_secs().to_string();
+    let exact = lrclib("get", &[artist, title, ("album_name", &track.album), ("duration", &secs)])?;
+    let record = match exact.and_then(|body| serde_json::from_str::<Record>(&body).ok()) {
+        Some(r) => Some(r),
+        None => lrclib("search", &[artist, title])?.and_then(|body| best(serde_json::from_str(&body).ok()?, track.duration)),
+    };
+    let Some((text, synced)) = record.and_then(Record::text) else { return Ok(None) };
+    let lyrics = parse_lrc(&text);
+    if lyrics.is_empty() {
+        return Ok(None);
+    }
+    if let (Some(dir), Some(stem)) = (track.path.parent(), track.path.file_stem()) {
+        use std::io::Write;
+        let path = dir.join(format!("{}.{}", stem.to_string_lossy(), if synced { "lrc" } else { "txt" }));
+        // create_new: never overwrite a file that's there. Not saving (a read-only folder) is fine.
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+    }
+    Ok(Some(Lyrics { source: "lrclib.net".into(), ..lyrics }))
+}
+
+/// The record within 3 s of `duration` (any, when that's unknown), the first synced one if any.
+fn best(records: Vec<Record>, duration: Duration) -> Option<Record> {
+    let fits = |r: &Record| duration.is_zero() || (r.duration - duration.as_secs_f64()).abs() <= 3.0;
+    let mut fitting: Vec<Record> = records.into_iter().filter(fits).collect();
+    let i = fitting.iter().position(|r| r.synced_lyrics.is_some()).unwrap_or(0);
+    (i < fitting.len()).then(|| fitting.swap_remove(i))
+}
+
+/// GET https://lrclib.net/api/<endpoint>?<query> with curl; Ok(None) for a 404.
+fn lrclib(endpoint: &str, query: &[(&str, &str)]) -> Result<Option<String>, String> {
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["--silent", "--show-error", "--get", "--max-time", "15", "--user-agent", USER_AGENT, "--write-out", "\n%{http_code}"]);
+    for (key, value) in query {
+        // "key=value": curl URL-encodes the value as is (a leading "@" doesn't name a file)
+        curl.arg("--data-urlencode").arg(format!("{key}={value}"));
+    }
+    curl.arg(format!("https://lrclib.net/api/{endpoint}")).stdin(std::process::Stdio::null());
+    let out = curl.output().map_err(|e| format!("can't run curl: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string());
+    }
+    let out = String::from_utf8_lossy(&out.stdout);
+    let (body, status) = out.rsplit_once('\n').unwrap_or_default();
+    match status {
+        "200" => Ok(Some(body.to_string())),
+        "404" => Ok(None),
+        _ => Err(format!("lrclib.net answered HTTP {status}")),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn picks_the_lrclib_record_that_fits() {
+        let body = r#"[{"duration": 200.0, "plainLyrics": "too long"}, {"duration": 181.0, "plainLyrics": "plain", "syncedLyrics": null},
+            {"duration": 179.5, "syncedLyrics": "[00:01.00]synced", "plainLyrics": "synced"}]"#;
+        let records = || serde_json::from_str::<Vec<Record>>(body).unwrap();
+        let pick = |r: Vec<Record>, secs| best(r, Duration::from_secs(secs)).and_then(Record::text);
+        assert_eq!(pick(records(), 180), Some(("[00:01.00]synced".into(), true)));
+        assert_eq!(pick(records().into_iter().take(2).collect(), 180), Some(("plain".into(), false)));
+        assert_eq!(pick(records().into_iter().take(1).collect(), 180), None);
+        assert_eq!(pick(records().into_iter().take(1).collect(), 0), Some(("too long".into(), false)), "length unknown");
+    }
     use lofty::TextEncoding;
     use lofty::config::WriteOptions;
     use lofty::id3::v2::{BinaryFrame, FrameId, UnsynchronizedTextFrame};

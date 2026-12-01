@@ -7,8 +7,9 @@
 //! Lyrics panel: when `app.lyrics_following()` is true the UI keeps the current synced line in
 //! view; otherwise it shows the lyrics scrolled to `app.lyrics_scroll`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -24,7 +25,7 @@ use crate::download::{self, DownloadMsg};
 use crate::dsp::{EQ_FREQS, EQ_MAX_DB, EQ_PRESETS};
 use crate::ipc::IpcServer;
 use crate::keymap::{Action, Binding, Keymap};
-use crate::library::{self, BrowseMode, Group, Library, ScanMsg, SortKey, Track, TrackId, fmt_duration};
+use crate::library::{self, BrowseMode, Group, Library, ScanMsg, SortKey, TAG_FIELDS, Track, TrackId, fmt_duration};
 use crate::lyrics::{self, Lyrics};
 use crate::media::Media;
 use crate::notify;
@@ -239,6 +240,38 @@ pub enum Overlay {
     PickPlaylist { tracks: Vec<TrackId>, state: ListState },
     Prompt { title: String, input: Input, purpose: PromptPurpose },
     Confirm { message: String, action: ConfirmAction },
+    Tags(TagForm),
+}
+
+impl Overlay {
+    /// The text field being typed in, if the overlay has one.
+    pub fn input_mut(&mut self) -> Option<&mut Input> {
+        match self {
+            Overlay::Search { input, .. } | Overlay::Command { input, .. } | Overlay::Prompt { input, .. } => Some(input),
+            Overlay::Tags(form) => form.inputs.get_mut(form.focus),
+            _ => None,
+        }
+    }
+}
+
+/// The tag editor: one field per [`TAG_FIELDS`] entry, for one track or several (an album …).
+#[derive(Debug)]
+pub struct TagForm {
+    pub tracks: Vec<TrackId>,
+    pub inputs: Vec<Input>,
+    /// Each field's value when the form opened: the one all the tracks share, else empty (then
+    /// `mixed`). Only fields that differ from it are written.
+    pub initial: Vec<String>,
+    pub mixed: Vec<bool>,
+    pub focus: usize,
+}
+
+/// Results of work done on other threads.
+enum Done {
+    /// A lyrics lookup for the file at this path; `asked` when the user asked for it.
+    Lyrics { path: PathBuf, result: Result<Option<Lyrics>, String>, asked: bool },
+    /// Tags written: how many files, and the errors of the others.
+    Tags { saved: usize, errors: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +370,16 @@ const LYRICS_OFFSET_STEP: f32 = 250.0;
 const WHEEL_LINES: isize = 3;
 /// Tracks a radio queues after its seed.
 const RADIO_LEN: usize = 50;
+/// Identifies the files a scan found, by path, size and mtime: equal when nothing changed.
+fn files_fingerprint(lib: &Library) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for t in &lib.tracks {
+        (&t.path, t.size, t.mtime).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Radio fingerprints, in the cache folder.
 const RADIO_FILE: &str = "radio.json";
 const DEFAULT_STATUS: &str = "{state} {artist} - {title} [{position}/{duration}] vol {volume}%";
@@ -449,6 +492,19 @@ pub struct App {
     media_sent: Option<(Option<TrackId>, PlayState, Duration, Instant)>,
     analysis: Option<Receiver<(PathBuf, Option<Vec<f32>>)>>,
     download: Option<Receiver<DownloadMsg>>,
+    done_tx: Sender<Done>,
+    done_rx: Receiver<Done>,
+    /// The track whose lyrics are being looked up.
+    pub lyrics_lookup: Option<PathBuf>,
+    /// Tracks whose lyrics were looked up on their own this session (not tried again).
+    lyrics_looked_up: HashSet<PathBuf>,
+    /// The running scan is a background check: no progress, no track count.
+    scan_quiet: bool,
+    /// Scan again once the running scan is done (something changed while it ran).
+    rescan_pending: bool,
+    last_scan: Instant,
+    /// The files the last scan found (see `files_fingerprint`).
+    scan_fingerprint: u64,
 }
 
 impl App {
@@ -481,6 +537,7 @@ impl App {
         });
         let scan = Some(library::spawn_scan(cfg.library.clone(), paths.library_cache.clone(), cli.rescan));
         let playlists = Playlists::load(&paths.playlists_dir, &cfg.music_dirs());
+        let (done_tx, done_rx) = mpsc::channel();
         let mut queue = Queue::default();
         queue.set_shuffle(cfg.playback.shuffle);
         queue.repeat = cfg.playback.repeat;
@@ -559,6 +616,14 @@ impl App {
             media_sent: None,
             analysis: None,
             download: None,
+            done_tx,
+            done_rx,
+            lyrics_lookup: None,
+            lyrics_looked_up: HashSet::new(),
+            scan_quiet: false,
+            rescan_pending: false,
+            last_scan: Instant::now(),
+            scan_fingerprint: 0,
             cfg,
             paths,
         };
@@ -651,8 +716,10 @@ impl App {
     /// Called every loop iteration before drawing.
     pub fn tick(&mut self) {
         self.drain_scan();
+        self.auto_rescan();
         self.drain_analysis();
         self.drain_download();
+        self.drain_done();
         self.serve_ipc();
         self.serve_media();
         let events = self.engine.as_mut().map(|e| e.poll()).unwrap_or_default();
@@ -696,12 +763,13 @@ impl App {
         loop {
             let Some(msg) = self.scan.as_ref().map(|rx| rx.try_recv()) else { return };
             match msg {
-                Ok(ScanMsg::Progress { done, total }) => self.scan_progress = Some((done, total)),
+                Ok(ScanMsg::Progress { done, total }) => self.scan_progress = (!self.scan_quiet).then_some((done, total)),
                 Ok(ScanMsg::Done(lib)) => self.on_scan_done(lib),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
                     self.scan = None;
                     self.scan_progress = None;
+                    self.last_scan = Instant::now(); // the background check waits before trying again
                     self.flash("library scan failed", MsgKind::Error);
                 }
             }
@@ -765,6 +833,12 @@ impl App {
             self.lyrics_offset_ms = self.effective_lyrics_offset(&track);
             self.lyrics_scroll = 0;
             self.lyrics_manual = None;
+            let l = &self.cfg.lyrics;
+            // one lookup at a time: skipping through tracks doesn't start one per track
+            let idle = self.lyrics_lookup.is_none();
+            if self.lyrics.is_none() && l.enabled && l.online && idle && self.lyrics_looked_up.insert(track.path.clone()) {
+                self.look_up_lyrics(&track, false);
+            }
             if self.cfg.notifications.enabled && self.play_state() == PlayState::Playing {
                 let extras = self.status_extras();
                 let n = &self.cfg.notifications;
@@ -943,9 +1017,7 @@ impl App {
             }
             Event::Paste(text) => {
                 self.dirty = true;
-                if let Some(Overlay::Search { input, .. } | Overlay::Command { input, .. } | Overlay::Prompt { input, .. }) =
-                    &mut self.overlay
-                {
+                if let Some(input) = self.overlay.as_mut().and_then(Overlay::input_mut) {
                     input.insert_str(&text);
                     self.refresh_overlay();
                 }
@@ -994,6 +1066,7 @@ impl App {
             Some(Overlay::Prompt { .. }) => self.prompt_key(key),
             Some(Overlay::Confirm { .. }) => self.confirm_key(key),
             Some(Overlay::PickPlaylist { .. }) => self.pick_key(key, action),
+            Some(Overlay::Tags(_)) => self.tags_key(key),
             None => false,
         }
     }
@@ -1096,6 +1169,136 @@ impl App {
         true
     }
 
+    /// Tab / ↓ and shift+Tab / ↑ move between fields, Enter saves, Esc cancels.
+    fn tags_key(&mut self, key: &KeyEvent) -> bool {
+        let Some(Overlay::Tags(form)) = &mut self.overlay else { return false };
+        let n = form.inputs.len();
+        match key.code {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Enter => self.save_tag_form(),
+            KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % n,
+            KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n - 1) % n,
+            _ => return self.edit_overlay_input(key),
+        }
+        true
+    }
+
+    /// The tag editor for `tracks`, each field filled with the value they share.
+    fn open_tag_form(&mut self, tracks: Vec<TrackId>) {
+        let values: Vec<[String; 7]> = tracks.iter().filter_map(|id| self.lib.get(*id)).map(Track::tag_values).collect();
+        let Some(first) = values.first() else {
+            self.flash("nothing selected", MsgKind::Warn);
+            return;
+        };
+        let mixed: Vec<bool> = (0..TAG_FIELDS.len()).map(|i| values.iter().any(|v| v[i] != first[i])).collect();
+        let initial: Vec<String> = first.iter().zip(&mixed).map(|(v, &m)| if m { String::new() } else { v.clone() }).collect();
+        let inputs = initial.iter().map(|v| Input::with(v)).collect();
+        self.overlay = Some(Overlay::Tags(TagForm { tracks, inputs, initial, mixed, focus: 0 }));
+    }
+
+    /// Enter in the tag editor: write the changed fields to every track, off the UI thread.
+    fn save_tag_form(&mut self) {
+        let Some(Overlay::Tags(form)) = &self.overlay else { return };
+        let fields: Vec<_> = TAG_FIELDS
+            .iter()
+            .zip(form.inputs.iter().zip(&form.initial))
+            .filter(|(_, (input, initial))| input.text.trim() != initial.as_str())
+            .map(|((_, key), (input, _))| (*key, input.text.trim().to_string()))
+            .collect();
+        let numbers = [lofty::tag::ItemKey::RecordingDate, lofty::tag::ItemKey::TrackNumber];
+        if fields.iter().any(|(key, v)| numbers.contains(key) && !v.is_empty() && v.parse::<u32>().is_err()) {
+            self.flash("year and track must be numbers", MsgKind::Error);
+            return;
+        }
+        let paths: Vec<PathBuf> = form.tracks.iter().filter_map(|id| self.lib.get(*id)).map(|t| t.path.clone()).collect();
+        self.overlay = None;
+        if fields.is_empty() {
+            self.flash("no changes", MsgKind::Info);
+            return;
+        }
+        self.flash(format!("saving tags of {}…", library::plural(paths.len(), "track")), MsgKind::Info);
+        let tx = self.done_tx.clone();
+        std::thread::spawn(move || {
+            let errors: Vec<String> = paths
+                .iter()
+                .filter_map(|p| library::write_tags(p, &fields).err().map(|e| format!("{}: {e}", p.file_name().unwrap_or_default().to_string_lossy())))
+                .collect();
+            let _ = tx.send(Done::Tags { saved: paths.len() - errors.len(), errors });
+        });
+    }
+
+    /// Look up `track`'s lyrics on lrclib.net in the background (see `drain_done`).
+    fn look_up_lyrics(&mut self, track: &Track, asked: bool) {
+        self.lyrics_lookup = Some(track.path.clone());
+        let (tx, track) = (self.done_tx.clone(), track.clone());
+        std::thread::spawn(move || {
+            let result = lyrics::fetch(&track);
+            let _ = tx.send(Done::Lyrics { path: track.path, result, asked });
+        });
+    }
+
+    fn drain_done(&mut self) {
+        while let Ok(done) = self.done_rx.try_recv() {
+            self.dirty = true;
+            match done {
+                Done::Lyrics { path, result, asked } => {
+                    if self.lyrics_lookup.as_ref() == Some(&path) {
+                        self.lyrics_lookup = None;
+                    }
+                    if self.now_playing().is_none_or(|t| t.path != path) {
+                        continue; // saved next to its file, if found: it loads when the track plays again
+                    }
+                    match result {
+                        Ok(Some(found)) => {
+                            self.lyrics = Some(found);
+                            self.lyrics_scroll = 0;
+                            self.lyrics_manual = None;
+                            if asked {
+                                self.flash("lyrics from lrclib.net", MsgKind::Ok);
+                            }
+                        }
+                        Ok(None) if asked => self.flash("no lyrics for this track on lrclib.net", MsgKind::Info),
+                        Err(e) if asked => self.flash(format!("lyrics lookup failed: {e}"), MsgKind::Error),
+                        _ => {}
+                    }
+                }
+                Done::Tags { saved, errors } => {
+                    match errors.as_slice() {
+                        [] => self.flash(format!("saved tags of {}", library::plural(saved, "track")), MsgKind::Ok),
+                        [e] => self.flash(format!("couldn't save {e}"), MsgKind::Error),
+                        [e, rest @ ..] => self.flash(format!("couldn't save {e} (+{} more)", rest.len()), MsgKind::Error),
+                    }
+                    self.rescan(true);
+                }
+            }
+        }
+    }
+
+    /// Rescan the music folders now, or right after the scan that's running. A `quiet` scan shows
+    /// no progress and, when no file changed, changes nothing.
+    fn rescan(&mut self, quiet: bool) {
+        if self.scan.is_some() {
+            // it may have passed the change already
+            self.rescan_pending = true;
+            self.scan_quiet &= quiet;
+            return;
+        }
+        self.scan = Some(library::spawn_scan(self.cfg.library.clone(), self.paths.library_cache.clone(), false));
+        self.scan_quiet = quiet;
+        self.scan_progress = (!quiet).then_some((0, 0));
+    }
+
+    /// The background check for added, removed and changed files (library.rescan_every_secs).
+    // ponytail: polls with a full walk (only changed files are read); FS events (the notify crate)
+    // if huge or network-mounted libraries make that walk costly.
+    fn auto_rescan(&mut self) {
+        let every = Duration::from_secs(self.cfg.library.rescan_every_secs.into());
+        if self.scan.is_none() && self.scanned && (self.rescan_pending || (!every.is_zero() && self.last_scan.elapsed() >= every)) {
+            self.rescan_pending = false;
+            self.rescan(true);
+        }
+    }
+
     /// y / Enter confirms, n / Esc cancels; every other key is swallowed.
     fn confirm_key(&mut self, key: &KeyEvent) -> bool {
         match key.code {
@@ -1127,11 +1330,7 @@ impl App {
 
     /// Text editing for the overlay's input; refreshes results/completions when the text changes.
     fn edit_overlay_input(&mut self, key: &KeyEvent) -> bool {
-        let Some(Overlay::Search { input, .. } | Overlay::Command { input, .. } | Overlay::Prompt { input, .. }) =
-            &mut self.overlay
-        else {
-            return false;
-        };
+        let Some(input) = self.overlay.as_mut().and_then(Overlay::input_mut) else { return false };
         let before = input.text.clone();
         if !input.handle_key(key) {
             return false;
@@ -1897,6 +2096,17 @@ impl App {
                 let tracks = self.selection();
                 self.open_picker(tracks);
             }
+            Action::EditTags => {
+                let tracks = self.selection();
+                self.open_tag_form(tracks);
+            }
+            Action::FetchLyrics => match self.now_playing().cloned() {
+                Some(track) => {
+                    self.look_up_lyrics(&track, true);
+                    self.flash("looking up lyrics on lrclib.net…", MsgKind::Info);
+                }
+                None => self.flash("nothing playing", MsgKind::Warn),
+            },
             Action::NewPlaylist => self.open_prompt("New playlist", "", PromptPurpose::NewPlaylist(Vec::new())),
             Action::RenamePlaylist => match self.selected_entry() {
                 Some(PlaylistEntry::User(i)) => {
@@ -2592,11 +2802,10 @@ impl App {
                 Ok(String::new())
             }
             Command::Rescan => {
-                if self.scan.is_some() {
+                if self.scan.is_some() && !self.scan_quiet {
                     return Err("already scanning".into());
                 }
-                self.scan = Some(library::spawn_scan(self.cfg.library.clone(), self.paths.library_cache.clone(), false));
-                self.scan_progress = Some((0, 0));
+                self.rescan(false);
                 Ok("rescanning…".into())
             }
             Command::Radio => {
@@ -2829,9 +3038,8 @@ impl App {
                 None
             });
         }
-        if self.cfg.library != old.library && self.scan.is_none() {
-            self.scan = Some(library::spawn_scan(self.cfg.library.clone(), self.paths.library_cache.clone(), false));
-            self.scan_progress = Some((0, 0));
+        if self.cfg.library != old.library {
+            self.rescan(false);
         }
         let reply = match warnings.as_slice() {
             [] => "config reloaded".to_string(),
@@ -3043,6 +3251,14 @@ impl App {
     fn on_scan_done(&mut self, scanned: Library) {
         self.scan = None;
         self.scan_progress = None;
+        self.last_scan = Instant::now();
+        let quiet = std::mem::take(&mut self.scan_quiet);
+        // against the last scan, not `lib`: that also holds queued files from outside the folders
+        let fingerprint = files_fingerprint(&scanned);
+        if quiet && fingerprint == self.scan_fingerprint {
+            return;
+        }
+        self.scan_fingerprint = fingerprint;
         let old = std::mem::replace(&mut self.lib, Library::empty());
         self.lib = self.adopt_library(scanned, &old);
         let lib = &self.lib;
@@ -3052,7 +3268,9 @@ impl App {
         self.queue.remap(&map);
         self.setup_track = self.setup_track.and_then(map);
         if let Some(
-            Overlay::PickPlaylist { tracks, .. } | Overlay::Prompt { purpose: PromptPurpose::NewPlaylist(tracks), .. },
+            Overlay::PickPlaylist { tracks, .. }
+            | Overlay::Prompt { purpose: PromptPurpose::NewPlaylist(tracks), .. }
+            | Overlay::Tags(TagForm { tracks, .. }),
         ) = &mut self.overlay
         {
             *tracks = tracks.iter().filter_map(|t| map(*t)).collect();
@@ -3060,7 +3278,7 @@ impl App {
         self.preload_failed = None;
         self.last_click = None;
         // don't hide a startup warning (config, keys, audio) behind the track count
-        if !self.message.as_ref().is_some_and(|m| matches!(m.kind, MsgKind::Warn | MsgKind::Error)) {
+        if !quiet && !self.message.as_ref().is_some_and(|m| matches!(m.kind, MsgKind::Warn | MsgKind::Error)) {
             self.flash(library::plural(self.lib.len(), "track"), MsgKind::Ok);
         }
         self.fix_engine_ids(&old);
@@ -3200,11 +3418,8 @@ impl App {
         self.download_progress = None;
         match result {
             Ok(()) => {
-                let msg = match self.exec(Command::Rescan) {
-                    Ok(_) => "download finished, adding it to the library…",
-                    Err(_) => "download finished; rescan once this scan is done",
-                };
-                self.flash(msg, MsgKind::Ok);
+                self.rescan(false);
+                self.flash("download finished, adding it to the library…", MsgKind::Ok);
             }
             Err(e) => self.flash(format!("download failed: {e}"), MsgKind::Error),
         }
@@ -3671,6 +3886,7 @@ mod tests {
     fn input_text(app: &App) -> String {
         match &app.overlay {
             Some(Overlay::Search { input, .. } | Overlay::Command { input, .. } | Overlay::Prompt { input, .. }) => input.text.clone(),
+            Some(Overlay::Tags(form)) => form.inputs[form.focus].text.clone(),
             _ => panic!("no text overlay open"),
         }
     }
@@ -4105,6 +4321,64 @@ mod tests {
         c.state.session = saved.clone();
         c.snapshot_session();
         assert_eq!(c.state.session.queue, saved.queue);
+    }
+
+    /// Tick until `done` holds (background threads are at work), for up to 10 s.
+    fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..1000 {
+            app.tick();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out; message: {}", msg(app));
+    }
+
+    #[test]
+    fn tag_editor_saves_changed_fields_and_quiet_rescans_pick_up_files() {
+        use crate::lyrics::tests::{TempDir, wav};
+        let dir = TempDir::new("tag-editor");
+        for name in ["Alpha - One.wav", "Beta - Two.wav"] {
+            dir.file(&format!("Album/{name}"), wav());
+        }
+        let mut cfg = test_config();
+        cfg.library.dirs = vec![dir.0.to_string_lossy().into_owned()];
+        cfg.library.rescan_every_secs = 0;
+        let mut app = App::build(cfg, test_paths(), &crate::Cli::default(), None);
+        wait(&mut app, |a| a.scan.is_none());
+        let ids: Vec<TrackId> = (0..app.lib.len()).collect();
+        assert_eq!(ids.len(), 2);
+
+        app.open_tag_form(ids);
+        let Some(Overlay::Tags(form)) = &mut app.overlay else { panic!("no tag editor") };
+        assert_eq!(form.initial[..3], ["", "", "Album"], "titles and artists differ, the album is shared");
+        assert_eq!(form.mixed[..3], [true, true, false]);
+        form.focus = 2;
+        form.inputs[2] = Input::with("Night Walk");
+        form.inputs[5] = Input::with("19x9");
+        app.handle_event(key(KeyCode::Enter));
+        assert!(msg(&app).contains("must be numbers") && app.overlay.is_some(), "bad year: the form stays open");
+        let Some(Overlay::Tags(form)) = &mut app.overlay else { panic!() };
+        form.inputs[5] = Input::with("1999");
+        app.handle_event(key(KeyCode::Enter));
+        assert!(app.overlay.is_none());
+        wait(&mut app, |a| a.scan.is_none() && a.lib.tracks.iter().all(|t| t.album == "Night Walk"));
+        assert!(app.lib.tracks.iter().all(|t| t.year == Some(1999)));
+        assert_eq!(app.lib.tracks.iter().map(|t| t.artist.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta"], "untouched");
+        assert_eq!(msg(&app), "saved tags of 2 tracks", "a quiet scan doesn't flash the track count");
+
+        // background check: nothing changed, the library stays as it is; a new file shows up
+        let generation = app.lib.generation();
+        app.cfg.library.rescan_every_secs = 60;
+        app.last_scan -= Duration::from_secs(61);
+        app.tick();
+        assert!(app.scan.is_some() && app.scan_progress.is_none(), "quiet: no progress shown");
+        wait(&mut app, |a| a.scan.is_none());
+        assert_eq!(app.lib.generation(), generation);
+        dir.file("Album/Gamma - Three.wav", wav());
+        app.last_scan -= Duration::from_secs(61);
+        wait(&mut app, |a| a.lib.len() == 3);
     }
 
     #[test]

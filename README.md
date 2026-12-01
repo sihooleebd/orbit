@@ -8,14 +8,15 @@
 
 # ◈ Orbit
 
-A beautiful **music player for your terminal** that makes a local library feel alive. Only the good stuff from streaming services, but the music is yours: a **radio of similar songs** picked by listening to the audio itself (fully offline, no accounts, nothing leaves your machine), gapless playback, a real 10-band EQ, synced lyrics, album art, and media keys.
+A beautiful **music player for your terminal** that makes a local library feel alive. It brings the best parts of streaming apps to music you own: a **radio of similar songs** picked by listening to the audio itself (fully offline, no accounts), gapless playback, a real 10-band EQ, synced lyrics, sharp album art and media keys.
 
 Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/RustAudio/rodio). Runs on macOS and Linux.
 
 <p align="center"><img src="assets/overview.png" width="860" alt="The library, browsing a folder, with the playing track highlighted"></p>
 
 - **Radio**: orbit fingerprints every track in the background (MFCC timbre plus spectral features) and plays what sounds alike. `M` starts a radio from the selected track, album or artist; the **Radio** smart playlist fills itself from what you've been playing.
-- **Library**: browse by folder, artist, album, genre, year or all tracks, with nine sort orders. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant.
+- **Library**: browse by folder, artist, album, genre, year or all tracks, with 10 sort orders. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant, and files you add, remove or retag show up within a minute on their own.
+- **Tag editor**: `e` fixes the title, artist, album, album artist, genre, year and track number of a track, or of a whole album at once.
 - **Search**: fzf-style fuzzy search across title, artist, album and file name. It has field filters (`a:yoasobi y:2019-`) and treats katakana and hiragana, full-width and half-width characters, and accented letters as equal.
 - **Playback**:
   - gapless, with exact seeking (keys, `:seek 1:23`, `:seek 50%`, or clicking the progress bar)
@@ -23,7 +24,8 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - A-B loop, sleep timer, speed 0.25×–4×
   - volume up to 150 %, ReplayGain, short fades on pause and resume
 - **10-band equalizer**: 14 presets plus custom curves. Changes apply live, without glitches.
-- **Now Playing**: album art at full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, truecolor half-blocks elsewhere (embedded or `cover.jpg`, with a generated placeholder otherwise). Synced `.lrc` lyrics highlight along with the song, with per-track timing offsets. Lyric files in Shift_JIS, EUC-JP, EUC-KR and GBK are decoded correctly.
+- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with a thumbnail in the player bar; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
+- **Lyrics**: synced `.lrc` lyrics highlight along with the song, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net). Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
 - **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
   - play next, enqueue, reorder, save the queue as a playlist
@@ -49,7 +51,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.2.1
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.0
 ```
 
 Or from a local clone (re-run to update):
@@ -66,7 +68,7 @@ sudo apt install libasound2-dev libdbus-1-dev pkg-config        # Debian/Ubuntu
 sudo dnf install alsa-lib-devel dbus-devel pkgconf-pkg-config   # Fedora
 ```
 
-Formats: MP3, FLAC, WAV, AAC/M4A/MP4 and Ogg Vorbis are built in. If `ffmpeg` is installed, anything it can decode works too (Opus, ALAC, AIFF, WMA, …). Downloads need `yt-dlp` on your `PATH`.
+Formats: MP3, FLAC, WAV, AAC/M4A/MP4 and Ogg Vorbis are built in. If `ffmpeg` is installed, anything it can decode works too (Opus, ALAC, AIFF, WMA, …). Downloads need `yt-dlp` on your `PATH`, and online lyrics need `curl`.
 
 ## Quick start
 
@@ -151,8 +153,8 @@ These are the defaults. Change any of them in `[keys]`; `orbit keys` lists your 
 | `a` · `i` · `A` · `M` | enqueue · play next · enqueue the whole list · radio from the selection |
 | `d` · `K` `J` · `D` · `X` | remove · move up / down · clear queue · shuffle the queue in place |
 | `f` · `P` · `N` · `R` · `W` | favorite · add to playlist · new playlist · rename · save queue as playlist |
-| `t` `T` · `b` · `U` · `w` | sort / reverse · browse mode · rescan · download |
-| `v` · `y` · `c` · `(` `)` | visualizer style · lyrics · album art · lyrics timing ∓250 ms |
+| `t` `T` · `b` · `U` · `w` · `e` | sort / reverse · browse mode · rescan · download · edit tags |
+| `v` · `y` · `L` · `c` · `(` `)` | visualizer style · lyrics · look up lyrics online · album art · lyrics timing ∓250 ms |
 | `E` · `ctrl+n` `ctrl+p` | EQ on/off · next / previous preset (in the EQ tab: `h` `l` pick a band, `j` `k` adjust it) |
 | `ctrl+t` · `ctrl+e` · `ctrl+b` · `ctrl+v` | next theme · elapsed/remaining time · compact layout · mini visualizer |
 | `ctrl+r` · `ctrl+l` | reload config · redraw |
@@ -191,6 +193,12 @@ The first time orbit sees your library it listens to each track in the backgroun
 ## Download
 
 `w` opens `:download `; paste a URL (a video or a whole playlist) and press enter. orbit runs yt-dlp in the background (`⇣` in the top bar shows playlist progress), saves mp3s with tags and cover art into `Downloads` in your first music folder, and rescans. Name another folder with `:download <url> Lofi Mix`. Already-downloaded items are skipped.
+
+## Editing tags
+
+`e` opens the tag editor for the selection: a track, or every track of the album, artist or playlist selected in the left pane. Fields the tracks disagree on read *(mixed)* and are left alone unless you type in them. `tab` and `↑` `↓` move between fields, `enter` saves, `esc` cancels.
+
+orbit writes a copy of each file and swaps it in, so the playing track carries on and a failed write leaves the file untouched. The library updates by itself.
 
 ## Search syntax
 
@@ -250,6 +258,9 @@ progress = "gradient"            # line | block | segments | dots | gradient
 columns = ["index", "title", "artist", "album", "year", "duration", "favorite"]
 dynamic_accent = true            # tint the accent color from the album art
 
+[lyrics]
+online = true                    # look up missing lyrics on lrclib.net automatically
+
 [playback]
 on_select = "list"               # list | single | enqueue: what enter does on a track
 replaygain = "album"
@@ -281,9 +292,13 @@ orbit looks for lyrics in this order:
 2. the folders listed in `[lyrics] dirs` (`Artist - Title.lrc`)
 3. lyrics embedded in the file (including SYLT synced frames)
 
+When none are found, `L` looks the playing track up on [lrclib.net](https://lrclib.net) and saves the result as `Song.lrc` next to the file. Apart from downloads, this is the only thing orbit does online, and it sends just the artist, title, album and length. Set `online = true` under `[lyrics]` to look up every track that has no lyrics automatically.
+
 Synced lyrics follow playback, and `(` `)` shift the timing for the current track (orbit remembers the offset). Lines that share a timestamp, such as a line and its translation, highlight together.
 
-Album art comes from the file's embedded picture (front cover preferred), or from `cover`, `folder` or `front` `.jpg`/`.png` in the song's folder.
+Album art comes from the file's embedded picture (front cover preferred), else from an image in the song's folder: one named after the track (as yt-dlp saves thumbnails), after the album, or `cover`, `folder`, `front`, `album`, `artwork` (`.jpg`, `.png`, `.webp`, …). Subfolders like `Covers/` and the album folder above `CD1/` are checked too. Black bars around video thumbnails are trimmed.
+
+Full-resolution art needs a terminal with a graphics protocol (kitty, Ghostty, WezTerm, iTerm2, or one with sixel); inside tmux, also `set -g allow-passthrough on`. `c` hides the art.
 
 ## Files
 

@@ -96,12 +96,14 @@ actions! {
     CycleBrowseMode => "cycle-browse-mode", "Library", "Browse by folders / artists / albums / genres / years / tracks";
     Rescan => "rescan", "Library", "Rescan the music folders";
     Download => "download", "Library", "Download audio from a URL (needs yt-dlp)";
+    EditTags => "edit-tags", "Library", "Edit the selection's tags (title, artist, album …)";
 
     CycleVisualizer => "cycle-visualizer", "View", "Next visualizer style";
     ToggleLyrics => "toggle-lyrics", "View", "Show / hide lyrics";
     ToggleArt => "toggle-art", "View", "Show / hide album art";
     LyricsOffsetUp => "lyrics-offset-up", "View", "Lyrics later (+250 ms)";
     LyricsOffsetDown => "lyrics-offset-down", "View", "Lyrics earlier (-250 ms)";
+    FetchLyrics => "fetch-lyrics", "View", "Look up the playing track's lyrics on lrclib.net (needs curl)";
     CycleTheme => "cycle-theme", "View", "Next color theme";
     ToggleTimeDisplay => "toggle-time-display", "View", "Elapsed / remaining time";
     ToggleCompact => "toggle-compact", "View", "Compact layout";
@@ -195,11 +197,13 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("b", "cycle-browse-mode"),
     ("U", "rescan"),
     ("w", "download"),
+    ("e", "edit-tags"),
     ("v", "cycle-visualizer"),
     ("y", "toggle-lyrics"),
     ("c", "toggle-art"),
     (")", "lyrics-offset-up"),
     ("(", "lyrics-offset-down"),
+    ("L", "fetch-lyrics"),
     ("ctrl+t", "cycle-theme"),
     ("ctrl+e", "toggle-time-display"),
     ("ctrl+b", "toggle-compact"),

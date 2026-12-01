@@ -232,6 +232,7 @@ fn hint_items(tab: Tab) -> Vec<(&'static [Action], &'static str)> {
             (&[Action::PlayNext], "play next"),
             (&[Action::AddToPlaylist], "add to playlist"),
             (&[Action::ToggleFavorite], "favorite"),
+            (&[Action::EditTags], "tags"),
             (&[Action::CycleBrowseMode], "browse"),
             (&[Action::CycleSort], "sort"),
         ],
@@ -254,6 +255,7 @@ fn hint_items(tab: Tab) -> Vec<(&'static [Action], &'static str)> {
             (&[Action::CycleVisualizer], "visualizer"),
             (&[Action::ToggleLyrics], "lyrics"),
             (&[Action::ToggleArt], "art"),
+            (&[Action::FetchLyrics], "find lyrics"),
             (&[Action::LyricsOffsetDown, Action::LyricsOffsetUp], "lyrics offset"),
             (&[Action::ToggleFavorite], "favorite"),
         ],
@@ -335,7 +337,7 @@ mod tests {
     use ratatui::widgets::ListState;
 
     use super::*;
-    use crate::app::{ConfirmAction, Input, ListTarget, Overlay, PromptPurpose};
+    use crate::app::{ConfirmAction, Input, ListTarget, Overlay, PromptPurpose, TagForm};
     use crate::config::{BorderStyle, Column, Config, Paths, ProgressStyle};
     use crate::library::{Library, Track};
     use crate::lyrics::{LyricLine, Lyrics};
@@ -500,6 +502,13 @@ mod tests {
                 title: "Save queue as".into(), input: Input::with("밤 산책 night walk"), purpose: PromptPurpose::SaveQueue
             },
             Overlay::Confirm { message: "Clear the queue (9 tracks)? This can't be undone.".into(), action: ConfirmAction::ClearQueue },
+            Overlay::Tags(TagForm {
+                tracks: vec![0, 1],
+                inputs: ["", "", "夜に駆ける", "YOASOBI", "J-Pop", "2019", ""].map(Input::with).to_vec(),
+                initial: ["", "", "夜に駆ける", "YOASOBI", "J-Pop", "2019", ""].map(String::from).to_vec(),
+                mixed: vec![true, true, false, false, false, false, true],
+                focus: 2,
+            }),
         ]
     }
 

@@ -250,10 +250,16 @@ fn lyrics_pane(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
     }
     hit.lyrics = Some(inner);
     match &app.lyrics {
+        None if app.lyrics_lookup.is_some() && app.now_playing().is_some_and(|t| app.lyrics_lookup.as_ref() == Some(&t.path)) => {
+            widgets::empty_state(buf, inner, vec![Line::styled("Looking up lyrics on lrclib.net…", dim)]);
+        }
         None => {
             let mut lines = vec![Line::styled("No lyrics", dim)];
             if app.now_playing().is_some() && app.cfg.lyrics.enabled {
                 lines.push(Line::styled("(no .lrc file or embedded lyrics found)", dim));
+                if let Some(k) = app.keymap.keys_for(Action::FetchLyrics).into_iter().next() {
+                    lines.push(Line::styled(format!("{k}: look them up on lrclib.net"), dim));
+                }
             }
             widgets::empty_state(buf, inner, lines);
         }

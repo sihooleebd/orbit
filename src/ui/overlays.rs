@@ -1,5 +1,5 @@
-//! Overlays drawn over everything: help, search, the command line, the playlist picker, prompts
-//! and confirmations. Each records its area in `hit.overlay` (clicks outside close it).
+//! Overlays drawn over everything: help, search, the command line, the playlist picker, prompts,
+//! confirmations and the tag editor. Each records its area in `hit.overlay` (clicks outside close it).
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -15,7 +15,7 @@ use super::widgets::{self, Sel};
 use crate::app::{App, Hit, Input, ListHit, ListTarget, Overlay};
 use crate::command::{COMMANDS, usage_for};
 use crate::keymap::Action;
-use crate::library::fmt_duration;
+use crate::library::{TAG_FIELDS, fmt_duration, plural};
 
 pub fn draw(f: &mut Frame, app: &mut App, hit: &mut Hit) {
     let area = f.area();
@@ -30,6 +30,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hit: &mut Hit) {
         Some(Overlay::PickPlaylist { .. }) => pick_playlist(f.buffer_mut(), app, area, hit),
         Some(Overlay::Prompt { .. }) => prompt(f, app, area, hit),
         Some(Overlay::Confirm { .. }) => confirm(f.buffer_mut(), app, area, hit),
+        Some(Overlay::Tags(_)) => tags(f, app, area, hit),
     }
 }
 
@@ -440,4 +441,42 @@ fn confirm(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
         widgets::line(buf, inner.x + inner.width.saturating_sub(bw) / 2, y, truncate_spans(buttons, inner.width as usize), inner.width);
     }
     hit.overlay = Some(rect);
+}
+
+/// The tag editor: a label and a value per field; fields the tracks disagree on read "(mixed)"
+/// until typed in.
+fn tags(f: &mut Frame, app: &App, area: Rect, hit: &mut Hit) {
+    let Some(Overlay::Tags(form)) = &app.overlay else { return };
+    const LABEL_W: u16 = 14;
+    let rect = centered(area, area.width.saturating_sub(4).clamp(area.width.min(30), 72), form.inputs.len() as u16 + 2 + 2);
+    let title = match form.tracks.len() {
+        1 => "Edit tags".to_string(),
+        n => format!("Edit tags · {}", plural(n, "track")),
+    };
+    let bottom = vec![Span::styled("tab next · enter save · esc cancel", widgets::dim(app))];
+    let block = frame(app, rect, vec![Span::raw(title)], Vec::new(), bottom);
+    let inner = block.inner(rect);
+    show(f.buffer_mut(), block, rect);
+    hit.overlay = Some(rect);
+    let fg = Style::new().fg(app.theme.fg);
+    for (i, ((label, _), input)) in TAG_FIELDS.iter().zip(&form.inputs).enumerate() {
+        let y = inner.y + 1 + i as u16;
+        if y >= inner.bottom() {
+            break;
+        }
+        let focused = i == form.focus;
+        let buf = f.buffer_mut();
+        let label_style = if focused { widgets::accent(app).add_modifier(Modifier::BOLD) } else { widgets::dim(app) };
+        buf.set_stringn(inner.x + 1, y, label, LABEL_W as usize, label_style);
+        let field = Rect::new(inner.x + 1 + LABEL_W, y, inner.width.saturating_sub(LABEL_W + 2), 1);
+        if focused {
+            let cursor = input_line(buf, field, input, fg.add_modifier(Modifier::BOLD));
+            buf.set_style(field, Style::new().add_modifier(Modifier::UNDERLINED));
+            f.set_cursor_position(cursor);
+        } else if input.text.is_empty() && form.mixed[i] {
+            buf.set_stringn(field.x, y, "(mixed)", field.width as usize, widgets::dim(app).add_modifier(Modifier::ITALIC));
+        } else {
+            buf.set_stringn(field.x, y, truncate(&input.text, field.width as usize), field.width as usize, fg);
+        }
+    }
 }

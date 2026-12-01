@@ -325,10 +325,11 @@ pub struct ArtCache {
     loading: Option<Receiver<(Option<RgbImage>, Option<Color>)>>,
     /// The terminal's graphics protocol, when it has one (see `use_graphics`).
     picker: Option<Picker>,
-    graphic: Option<Graphic>,
+    /// The sizes last drawn with it, newest last: the Now Playing art and the player bar's.
+    graphics: Vec<Graphic>,
 }
 
-/// The art last drawn with a graphics protocol.
+/// The art encoded for a graphics protocol at one size.
 struct Graphic {
     /// Its pixel size, the background it was padded with and (placeholders only) its accent.
     key: (u32, u32, Color, Option<Color>),
@@ -354,6 +355,11 @@ impl ArtCache {
     /// Draw with the terminal's graphics protocol from now on, unless it has none (half blocks).
     pub fn use_graphics(&mut self, picker: Picker) {
         self.picker = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(picker);
+    }
+
+    /// Art is drawn at full resolution (else in half blocks).
+    pub fn has_graphics(&self) -> bool {
+        self.picker.is_some()
     }
 
     /// Switch to `track` (no-op if unchanged). Its cover is decoded on a background thread (a big
@@ -382,7 +388,7 @@ impl ArtCache {
             self.cover = None;
             self.dominant = None;
             self.scaled = None;
-            self.graphic = None;
+            self.graphics.clear();
         }
     }
 
@@ -393,7 +399,7 @@ impl ArtCache {
         self.cover = cover;
         self.dominant = dominant;
         self.scaled = None;
-        self.graphic = None;
+        self.graphics.clear();
         true
     }
 
@@ -458,7 +464,8 @@ impl ArtCache {
         let font = picker.font_size();
         let (cw, ch) = (u32::from(area.width) * u32::from(font.width), u32::from(area.height) * u32::from(font.height));
         let key = (cw, ch, theme.bg, self.cover.is_none().then_some(theme.accent));
-        if self.graphic.as_ref().is_none_or(|g| g.key != key) {
+        let cached = self.graphics.iter().position(|g| g.key == key);
+        if cached.is_none() {
             let (w, h) = fit(self.cover.as_ref().map_or((1, 1), |c| c.dimensions()), (cw, ch));
             let art = match &self.cover {
                 Some(cover) => imageops::resize(cover, w, h, FilterType::CatmullRom),
@@ -471,9 +478,13 @@ impl ArtCache {
             let mut canvas = RgbaImage::from_pixel(cw, ch, pad);
             imageops::overlay(&mut canvas, &DynamicImage::from(art).into_rgba8(), i64::from((cw - w) / 2), i64::from((ch - h) / 2));
             let Ok(proto) = picker.new_protocol(canvas.into(), area.as_size(), Resize::Fit(None)) else { return };
-            self.graphic = Some(Graphic { key, proto, first: None });
+            if self.graphics.len() >= 2 {
+                self.graphics.remove(0);
+            }
+            self.graphics.push(Graphic { key, proto, first: None });
         }
-        let Some(g) = &mut self.graphic else { return };
+        let i = cached.unwrap_or(self.graphics.len().saturating_sub(1));
+        let Some(g) = self.graphics.get_mut(i) else { return };
         Image::new(&g.proto).render(area, buf);
         let cell = &mut buf[(area.x, area.y)];
         match &g.first {
@@ -750,6 +761,11 @@ mod tests {
         assert!(sent.starts_with("\x1b_G") && sent.contains("s=400,v=400"), "full-resolution transmit in the first cell");
         assert!(first[(39, 19)].symbol().starts_with('\u{10EEEE}'), "placeholders across the area");
         // ratatui-image transmits once; the cache puts it back so a repaint of that cell re-sends it
+        assert_eq!(draw(&mut art)[(0, 0)].symbol(), sent);
+        // the player bar's size is kept alongside: switching back re-sends nothing new
+        let mut bar = Buffer::empty(Rect::new(0, 0, 4, 2));
+        art.render(bar.area, &mut bar, &theme);
+        assert!(bar[(0, 0)].symbol().contains("s=40,v=40"));
         assert_eq!(draw(&mut art)[(0, 0)].symbol(), sent);
     }
 
