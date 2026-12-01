@@ -12,7 +12,7 @@ A beautiful **music player for your terminal** that makes a local library feel a
 
 Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/RustAudio/rodio). Runs on macOS and Linux.
 
-<p align="center"><img src="assets/overview.png" width="860" alt="The library, browsing a folder, with the playing track highlighted"></p>
+<p align="center"><img src="assets/overview.png" width="860" alt="The Library: the folder tree, and a folder's tracks as cards with their covers"></p>
 
 - **Radio**: orbit fingerprints every track in the background (MFCC timbre plus spectral features) and plays what sounds alike. `M` starts a radio from the selected track, album or artist, in any language, the same one, or only others; the **Radio** smart playlist fills itself from what you've been playing.
 - **Library**: browse a folder tree (every folder open, only those with music; a folder plays everything under it), artists, albums, genres, years or all tracks, with 10 sort orders. Click an artist or album name anywhere to open it here. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant, and files you add, remove or retag show up within a minute on their own.
@@ -84,12 +84,12 @@ Inside orbit: `?` shows every key and command, `/` searches, `:` opens the comma
 
 ## Screenshots
 
-Now Playing (`4`) with album art and the visualizer; `v` flips through the styles, down to the cassette deck:
+Now Playing (click the player bar) with album art, synced lyrics, what's next and the visualizer (`v` flips through the styles, down to the cassette deck), and the Queue:
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/now-playing.png" width="100%" alt="Now Playing with album art and spectrum bars"></td>
-    <td width="50%"><img src="assets/cassette.png" width="100%" alt="Now Playing with the cassette visualizer"></td>
+    <td width="50%"><img src="assets/now-playing.png" width="100%" alt="Now Playing with album art, synced lyrics, Up next and the wave visualizer"></td>
+    <td width="50%"><img src="assets/queue.png" width="100%" alt="The queue as track cards with covers"></td>
   </tr>
 </table>
 
@@ -106,7 +106,7 @@ The equalizer (a page of Settings) and the help screen (`?`):
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/equalizer.png" width="100%" alt="The 10-band equalizer with the electronic preset"></td>
+    <td width="50%"><img src="assets/equalizer.png" width="100%" alt="The equalizer page of Settings, with the presets"></td>
     <td width="50%"><img src="assets/help.png" width="100%" alt="The help screen"></td>
   </tr>
 </table>
