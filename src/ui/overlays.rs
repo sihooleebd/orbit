@@ -12,7 +12,7 @@ use super::centered;
 use super::library::count;
 use super::text::{fit, fit_spans, highlight, home_relative, slice_spans, spans_width, truncate, truncate_spans, truncate_start, width, wrap};
 use super::widgets::{self, Sel};
-use crate::app::{App, Hit, Input, ListHit, ListTarget, Overlay};
+use crate::app::{App, Hit, Input, ListHit, ListTarget, Overlay, SYNC_COUNTDOWN, SYNC_TAPS};
 use crate::command::{COMMANDS, usage_for};
 use crate::keymap::Action;
 use crate::library::{TAG_FIELDS, fmt_duration, plural};
@@ -483,38 +483,6 @@ fn tags(f: &mut Frame, app: &App, area: Rect, hit: &mut Hit) {
     }
 }
 
-/// Tap-to-sync: the line to tap for, the one after it, and where the taps put the timing.
-fn sync_lyrics(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
-    let (Some(Overlay::SyncLyrics { line, taps, before }), Some(ly)) = (&app.overlay, &app.lyrics) else { return };
-    let dim = widgets::dim(app);
-    let rect = centered(area, area.width.saturating_sub(4).clamp(area.width.min(30), 64), 7 + 2);
-    let right = match taps.len() {
-        0 => vec![Span::styled(format!("now {:+} ms", before), dim)],
-        n => vec![Span::styled(format!("{:+} ms from {}", app.lyrics_offset_ms - app.cfg.lyrics.offset_ms, plural(n, "tap")), widgets::accent(app))],
-    };
-    let bottom = vec![Span::styled("space tap · enter keep · esc undo", dim)];
-    let block = frame(app, rect, vec![Span::raw("Sync lyrics")], right, bottom);
-    let inner = block.inner(rect);
-    show(buf, block, rect);
-    hit.overlay = Some(rect);
-    let w = inner.width as usize;
-    let mut put = |dy: u16, s: &str, style: Style| {
-        if dy < inner.height {
-            let s = truncate(s, w);
-            buf.set_stringn(inner.x + inner.width.saturating_sub(width(&s) as u16) / 2, inner.y + dy, &s, w, style);
-        }
-    };
-    put(1, "Press space the moment this line starts", dim);
-    let text = |i: usize| ly.lines.get(i).map_or("", |l| l.text.as_str());
-    put(3, text(*line), widgets::accent(app).add_modifier(Modifier::BOLD));
-    if let Some(next) = ly.next_sung(line + 1) {
-        put(4, text(next), dim);
-    }
-    if let Some(k) = first_key(app, Action::SeekBackward).filter(|_| taps.is_empty()) {
-        put(6, &format!("missed it? {k} goes back a few seconds"), dim);
-    }
-}
-
 /// Up next next to the player bar: in the room the tab left for it (see `ui::dock_peek`), else (a
 /// tab too short to make room) floating over the bar's right end.
 fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit: &mut Hit) {
@@ -543,3 +511,52 @@ fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit:
     }
     hit.overlay = Some(rect);
 }
+
+/// Tap-to-sync: while playback waits, a 3-2-1 countdown and the line to listen for; then that line,
+/// the one after it, and the taps so far.
+fn sync_lyrics(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
+    let (Some(Overlay::SyncLyrics { line, taps, countdown, .. }), Some(ly)) = (&app.overlay, &app.lyrics) else { return };
+    let (dim, accent) = (widgets::dim(app), widgets::accent(app).add_modifier(Modifier::BOLD));
+    let rect = centered(area, area.width.saturating_sub(4).clamp(area.width.min(30), 64), 9 + 2);
+    let right = vec![Span::styled(format!("{} of {SYNC_TAPS} taps", taps.len()), dim)];
+    let bottom = vec![Span::styled("space tap · → skip · r retry · s ½ speed · esc cancel", dim)];
+    let block = frame(app, rect, vec![Span::raw("Sync lyrics")], right, bottom);
+    let inner = block.inner(rect);
+    show(buf, block, rect);
+    hit.overlay = Some(rect);
+    let w = inner.width as usize;
+    let mut put = |dy: u16, s: &str, style: Style| {
+        if dy < inner.height {
+            let s = truncate(s, w);
+            buf.set_stringn(inner.x + inner.width.saturating_sub(width(&s) as u16) / 2, inner.y + dy, &s, w, style);
+        }
+    };
+    let text = |i: usize| ly.lines.get(i).map_or("", |l| l.text.as_str());
+    match countdown {
+        Some(at) => {
+            let left = SYNC_COUNTDOWN.saturating_sub(at.elapsed());
+            put(1, "Get ready to tap space the moment this line starts", dim);
+            let n = (left.as_secs_f32().ceil() as usize).clamp(1, 3);
+            for (dy, row) in DIGITS[n - 1].iter().enumerate() {
+                put(3 + dy as u16, row, accent);
+            }
+            let bar = (w * 2 / 3).max(1);
+            let filled = (bar as f32 * left.as_secs_f32() / SYNC_COUNTDOWN.as_secs_f32()).round() as usize;
+            put(6, &format!("{}{}", "━".repeat(filled), " ".repeat(bar - filled.min(bar))), widgets::accent(app));
+            put(8, text(*line), Style::new().fg(app.theme.fg).add_modifier(Modifier::BOLD));
+        }
+        None => {
+            put(1, "Tap space the moment this line starts", dim);
+            put(3, text(*line), accent);
+            if let Some(next) = ly.next_sung(line + 1) {
+                put(4, text(next), dim);
+            }
+            let dots: Vec<&str> = (0..SYNC_TAPS).map(|i| if i < taps.len() { "●" } else { "○" }).collect();
+            let half = (app.speed - 0.5).abs() < f32::EPSILON;
+            put(7, &format!("{}{}", dots.join(" "), if half { "   ½ speed" } else { "" }), widgets::accent(app));
+        }
+    }
+}
+
+/// 1, 2, 3 in block characters, three rows high.
+const DIGITS: [[&str; 3]; 3] = [["▄█ ", " █ ", "▄█▄"], ["▀▀█", "█▀▀", "▀▀▀"], ["▀▀█", " ▀█", "▀▀▀"]];

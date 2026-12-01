@@ -52,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.4
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.5
 ```
 
 Or from a local clone (re-run to update):
@@ -297,7 +297,7 @@ orbit looks for lyrics in this order:
 
 When none are found, `L` looks the playing track up on [lrclib.net](https://lrclib.net) and saves the result as `Song.lrc` next to the file. Apart from downloads, this is the only thing orbit does online, and it sends just the artist, title, album and length. Set `online = true` under `[lyrics]` to look up every track that has no lyrics automatically.
 
-Synced lyrics follow playback, and `(` `)` shift the timing for the current track (orbit remembers the offset). Or press `Y` and tap `space` the moment each line starts: orbit jumps to just before the first line, moves the lyrics to match your taps, and `enter` keeps the result. Lines that share a timestamp, such as a line and its translation, highlight together. With word timings (enhanced LRC, `[00:12.00]<00:12.00>Never <00:12.40>gonna …`, or karaoke-style SYLT frames) the current line fills in as it's sung.
+Synced lyrics follow playback, and `(` `)` shift the timing for the current track (orbit remembers the offset). Or press `Y` to sync them by ear: after a 3-2-1 countdown the song plays from just before the first line (from the very start if it opens with it), and you tap `space` as each of four lines starts; the lyrics take the average. `→` skips a line, `r` goes back for another try, `s` plays at half speed for more precise taps, `esc` leaves the timing as it was. Lines that share a timestamp, such as a line and its translation, highlight together. With word timings (enhanced LRC, `[00:12.00]<00:12.00>Never <00:12.40>gonna …`, or karaoke-style SYLT frames) the current line fills in as it's sung.
 
 Album art comes from the file's embedded picture (front cover preferred), else from an image in the song's folder: one named after the track (as yt-dlp saves thumbnails), after the album, or `cover`, `folder`, `front`, `album`, `artwork` (`.jpg`, `.png`, `.webp`, …). Subfolders like `Covers/` and the album folder above `CD1/` are checked too. Black bars around video thumbnails are trimmed.
 

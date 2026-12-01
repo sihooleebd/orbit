@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 description = "A beautiful terminal music player for your local library"
 authors = ["Benjamin Lee"]

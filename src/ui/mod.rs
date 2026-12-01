@@ -529,9 +529,9 @@ mod tests {
                 mixed: vec![true, true, false, false, false, false, true],
                 focus: 2,
             }),
-            Overlay::SyncLyrics { line: 1, taps: vec![400], before: 0 },
+            Overlay::SyncLyrics { line: 1, taps: vec![400], speed: 1.0, countdown: None },
             Overlay::UpNext { selected: 1 },
-            Overlay::SyncLyrics { line: 0, taps: Vec::new(), before: -250 },
+            Overlay::SyncLyrics { line: 0, taps: Vec::new(), speed: 1.0, countdown: Some(Instant::now()) },
         ]
     }
 

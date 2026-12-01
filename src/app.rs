@@ -243,8 +243,9 @@ pub enum Overlay {
     Confirm { message: String, action: ConfirmAction },
     Tags(TagForm),
     /// Tap-to-sync for the playing track's lyrics: the line to tap for, the per-track offsets the
-    /// taps so far point to, and the offset before (Esc puts it back).
-    SyncLyrics { line: usize, taps: Vec<i64>, before: i32 },
+    /// taps so far point to (the lyrics take their average at the end), the speed from before, and
+    /// when the countdown started (playback waits for it).
+    SyncLyrics { line: usize, taps: Vec<i64>, speed: f32, countdown: Option<Instant> },
     /// What plays next, over the player bar; `selected` counts from the next track.
     UpNext { selected: usize },
 }
@@ -378,6 +379,12 @@ const SLEEP_STEPS: [u32; 5] = [15, 30, 45, 60, 90];
 const HISTORY_MAX: usize = 100;
 const SEARCH_LIMIT: usize = 300;
 const LYRICS_OFFSET_STEP: f32 = 250.0;
+/// Tap-to-sync: playback starts this long before the line to tap (or at the start of the song),
+/// after a countdown this long; this many taps are averaged.
+const SYNC_PREROLL: i64 = 4000;
+pub const SYNC_COUNTDOWN: Duration = Duration::from_secs(3);
+pub const SYNC_TAPS: usize = 4;
+
 /// Lines scrolled per wheel notch in text views (lyrics, help).
 const WHEEL_LINES: isize = 3;
 /// Tracks a radio queues after its seed.
@@ -760,6 +767,7 @@ impl App {
         }
         self.export_media_cover();
         self.check_sleep();
+        self.sync_countdown();
         if self.lyrics_manual.is_some_and(|t| t.elapsed() >= LYRICS_FOLLOW_AFTER) {
             self.lyrics_manual = None;
             self.lyrics_scroll = 0;
@@ -857,7 +865,7 @@ impl App {
         if self.setup_track != Some(id) {
             self.setup_track = Some(id);
             if matches!(self.overlay, Some(Overlay::SyncLyrics { .. })) {
-                self.overlay = None; // its line belongs to the previous track's lyrics
+                self.end_sync(false); // its line belongs to the previous track's lyrics
             }
             self.art.set_track(Some(&track)); // its cover arrives in `tick`
             self.lyrics = lyrics::load(&track, &self.cfg.lyrics);
@@ -1002,7 +1010,8 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.play_state() == PlayState::Playing || self.analyzer.active() || self.message_animating()
+        let counting = matches!(self.overlay, Some(Overlay::SyncLyrics { countdown: Some(_), .. }));
+        self.play_state() == PlayState::Playing || self.analyzer.active() || self.message_animating() || counting
     }
 
     /// True if the next loop iteration should draw.
@@ -1021,6 +1030,7 @@ impl App {
 
     /// Save state before exit.
     pub fn shutdown(&mut self) {
+        self.end_sync(false); // not at half speed next time
         self.save_state();
         self.save_languages();
         if let Some(file) = self.media_cover.take().and_then(|(_, file)| file) {
@@ -1104,7 +1114,7 @@ impl App {
             Some(Overlay::Confirm { .. }) => self.confirm_key(key),
             Some(Overlay::PickPlaylist { .. }) => self.pick_key(key, action),
             Some(Overlay::Tags(_)) => self.tags_key(key),
-            Some(Overlay::SyncLyrics { .. }) => self.sync_key(key),
+            Some(Overlay::SyncLyrics { .. }) => self.sync_key(key, action),
             Some(Overlay::UpNext { .. }) => self.peek_key(key, action),
             None => false,
         }
@@ -1301,75 +1311,115 @@ impl App {
         true
     }
 
-    /// Tap-to-sync: play from a few seconds before the first sung line (as shown now) and wait for
-    /// space at the moment each line starts (see `sync_key`).
+    /// Tap-to-sync (see `sync_key`): pause a few seconds before the first sung line (as shown now,
+    /// or at the start when the song opens with it), count down, then play on.
     fn open_lyrics_sync(&mut self) {
-        let Some((first, shown)) = self.lyrics.as_ref().filter(|l| l.synced).and_then(|l| {
-            let first = l.next_sung(0)?;
-            let t = l.lines[first].time?.as_millis() as i64;
-            Some((first, t + i64::from(l.offset_ms) + i64::from(self.lyrics_offset_ms)))
-        }) else {
+        let Some(first) = self.lyrics.as_ref().filter(|l| l.synced).and_then(|l| l.next_sung(0)) else {
             let why = if self.lyrics.is_some() { "these lyrics have no timing to fix" } else { "no lyrics to sync" };
             self.flash(why, MsgKind::Warn);
             return;
         };
-        let before = self.own_lyrics_offset();
-        let _ = self.exec(Command::Seek(SeekTarget::Absolute(Duration::from_millis((shown - 5000).max(0) as u64))));
-        if self.play_state() == PlayState::Paused {
-            let _ = self.exec(Command::Play(None));
-        }
-        self.overlay = Some(Overlay::SyncLyrics { line: first, taps: Vec::new(), before });
+        self.overlay = Some(Overlay::SyncLyrics { line: first, taps: Vec::new(), speed: self.speed, countdown: None });
+        self.sync_cue(first);
     }
 
-    /// Space: the shown line starts now; the lyrics move to the median of the taps so far and the
-    /// next line is shown (after the last one it's done). Enter keeps the timing, Esc puts back the
-    /// old one. Other keys (seeking back to catch a line) work as usual.
-    fn sync_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(Overlay::SyncLyrics { line, before, .. }) = &self.overlay else { return false };
-        let (line, before) = (*line, *before);
-        match key.code {
-            KeyCode::Char(' ') => self.sync_tap(line),
-            KeyCode::Enter => {
-                self.overlay = None;
-                self.flash(format!("lyrics offset {:+} ms", self.own_lyrics_offset()), MsgKind::Ok);
+    /// Back to `SYNC_PREROLL` before `line` starts (as shown now), paused for the countdown.
+    fn sync_cue(&mut self, line: usize) {
+        let Some(start) = self.shown_start(line) else { return };
+        let _ = self.exec(Command::Pause);
+        let _ = self.exec(Command::Seek(SeekTarget::Absolute(Duration::from_millis((start - SYNC_PREROLL).max(0) as u64))));
+        if let Some(Overlay::SyncLyrics { line: target, countdown, .. }) = &mut self.overlay {
+            *target = line;
+            *countdown = Some(Instant::now());
+        }
+    }
+
+    /// When line `i` starts in playback time, with the lyrics' current offsets.
+    fn shown_start(&self, i: usize) -> Option<i64> {
+        let ly = self.lyrics.as_ref()?;
+        Some(ly.lines.get(i)?.time?.as_millis() as i64 + i64::from(ly.offset_ms) + i64::from(self.lyrics_offset_ms))
+    }
+
+    /// Sync keys: space when the shown line starts, → skips it, r goes back before it (with a new
+    /// countdown), s plays at half speed, Enter finishes with the taps so far, Esc changes nothing.
+    /// Other keys work as usual.
+    fn sync_key(&mut self, key: &KeyEvent, action: Option<Action>) -> bool {
+        let Some(Overlay::SyncLyrics { line, countdown, .. }) = &self.overlay else { return false };
+        let (line, counting) = (*line, countdown.is_some());
+        match (key.code, action) {
+            (KeyCode::Char(' '), _) if !counting => self.sync_tap(line),
+            (KeyCode::Char(' '), _) => {}
+            (_, Some(Action::Right)) => match self.lyrics.as_ref().and_then(|l| l.next_sung(line + 1)) {
+                Some(next) => {
+                    if let Some(Overlay::SyncLyrics { line, .. }) = &mut self.overlay {
+                        *line = next;
+                    }
+                }
+                None => self.end_sync(true),
+            },
+            (KeyCode::Char('r'), _) => self.sync_cue(line),
+            (KeyCode::Char('s'), _) => {
+                let half = (self.speed - 0.5).abs() > f32::EPSILON;
+                let back = match &self.overlay {
+                    Some(Overlay::SyncLyrics { speed, .. }) if !half => *speed,
+                    _ => 0.5,
+                };
+                let _ = self.exec(Command::Speed(Level::Set(back)));
             }
-            KeyCode::Esc => {
-                self.overlay = None;
-                let _ = self.set_lyrics_offset(Level::Set(before as f32));
-                self.flash("lyrics timing unchanged", MsgKind::Info);
-            }
+            (KeyCode::Enter, _) => self.end_sync(true),
+            (KeyCode::Esc, _) => self.end_sync(false),
             _ => return false,
         }
         true
     }
 
+    /// Space: the shown line starts now. After `SYNC_TAPS` taps (or no line left) the lyrics take
+    /// their average.
     fn sync_tap(&mut self, line: usize) {
         let pos = self.position().as_millis() as i64;
         let Some(ly) = &self.lyrics else { return };
         let Some(t) = ly.lines.get(line).and_then(|l| l.time) else { return };
-        // the per-track offset that makes this line show now, on top of the file's and the config's
+        // the per-track offset that makes this line start now, on top of the file's and the config's
         let own = pos - t.as_millis() as i64 - i64::from(ly.offset_ms) - i64::from(self.cfg.lyrics.offset_ms);
         let next = ly.next_sung(line + 1);
         let Some(Overlay::SyncLyrics { line, taps, .. }) = &mut self.overlay else { return };
         taps.push(own);
-        let mut sorted = taps.clone();
-        sorted.sort_unstable();
-        let mid = sorted.len() / 2;
-        let median = if sorted.len() % 2 == 0 { (sorted[mid - 1] + sorted[mid]) / 2 } else { sorted[mid] };
+        let done = taps.len() >= SYNC_TAPS || next.is_none();
         if let Some(next) = next {
             *line = next;
         }
-        let _ = self.set_lyrics_offset(Level::Set(median as f32));
-        if next.is_none() {
-            self.overlay = None;
-            self.flash(format!("lyrics synced: {median:+} ms"), MsgKind::Ok);
+        if done {
+            self.end_sync(true);
         }
     }
 
-    /// The playing track's own lyrics offset (what `(` `)` and syncing change), ms.
-    fn own_lyrics_offset(&self) -> i32 {
-        let path = self.now_playing().map(|t| t.path.to_string_lossy().into_owned());
-        path.and_then(|p| self.state.session.lyrics_offsets.get(&p).copied()).unwrap_or(0)
+    /// Close tap-to-sync: with `keep` the lyrics take the taps' average (none: nothing changes),
+    /// and the speed and playing state from before come back either way.
+    fn end_sync(&mut self, keep: bool) {
+        let Some(Overlay::SyncLyrics { taps, speed, countdown, .. }) = self.overlay.take() else { return };
+        if (self.speed - speed).abs() > f32::EPSILON {
+            let _ = self.exec(Command::Speed(Level::Set(speed)));
+        }
+        if countdown.is_some() {
+            let _ = self.exec(Command::Play(None));
+        }
+        if !keep || taps.is_empty() {
+            self.flash("lyrics timing unchanged", MsgKind::Info);
+            return;
+        }
+        let average = taps.iter().sum::<i64>() as f64 / taps.len() as f64;
+        let _ = self.set_lyrics_offset(Level::Set(average.round() as f32));
+        self.flash(format!("lyrics synced: {:+} ms from {}", average.round(), library::plural(taps.len(), "tap")), MsgKind::Ok);
+    }
+
+    /// The countdown is over: play.
+    fn sync_countdown(&mut self) {
+        if let Some(Overlay::SyncLyrics { countdown, .. }) = &mut self.overlay
+            && countdown.is_some_and(|at| at.elapsed() >= SYNC_COUNTDOWN)
+        {
+            *countdown = None;
+            let _ = self.exec(Command::Play(None));
+        }
     }
 
     /// Look up `track`'s lyrics on lrclib.net in the background (see `drain_done`).
@@ -5324,44 +5374,64 @@ mod tests {
         app.queue.set(vec![0], Some(0));
         app.play_queue_current(Duration::ZERO, false);
         app.tick();
-        app.lyrics = Some(lyrics::parse_lrc("[00:01.00]one\n[00:01.50]♪\n[00:03.00]two\n[00:05.00]three"));
+        // the song opens with its first line
+        app.lyrics = Some(lyrics::parse_lrc("[00:00.00]zero\n[00:01.50]♪\n[00:03.00]two\n[00:05.00]three\n[00:07.00]four\n[00:08.00]five"));
         // the fixture is 8 kHz mono: a sample is 1/8 ms
         let mut play_to = |app: &App, ms: u64| {
             while app.position() < Duration::from_millis(ms) {
                 out.next();
             }
         };
-        let tap = |app: &mut App| app.handle_event(key(KeyCode::Char(' ')));
-        let line = |app: &App| match app.overlay {
-            Some(Overlay::SyncLyrics { line, .. }) => Some(line),
+        let press = |app: &mut App, code: KeyCode| app.handle_event(key(code));
+        let sync = |app: &App| match &app.overlay {
+            Some(Overlay::SyncLyrics { line, taps, countdown, .. }) => Some((*line, taps.clone(), countdown.is_some())),
             _ => None,
+        };
+        let count_down = |app: &mut App| {
+            if let Some(Overlay::SyncLyrics { countdown: Some(at), .. }) = &mut app.overlay {
+                *at -= SYNC_COUNTDOWN;
+            }
+            app.tick();
         };
 
         app.handle_action(Action::SyncLyrics);
-        assert_eq!(line(&app), Some(0));
-        play_to(&app, 1400);
-        tap(&mut app);
-        assert_eq!((line(&app), app.lyrics_offset_ms), (Some(2), 400), "the instrumental break is skipped");
-        play_to(&app, 3600);
-        tap(&mut app);
-        assert_eq!(app.lyrics_offset_ms, 500, "the median of the taps");
-        app.handle_event(key(KeyCode::Enter));
-        assert!(app.overlay.is_none());
-        assert_eq!(app.own_lyrics_offset(), 500);
+        assert_eq!(sync(&app), Some((0, vec![], true)));
+        assert_eq!((app.play_state(), app.position()), (PlayState::Paused, Duration::ZERO), "waits at the start");
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(sync(&app).unwrap().1, Vec::<i64>::new(), "no taps during the countdown");
+        count_down(&mut app);
+        assert_eq!((sync(&app).unwrap().2, app.play_state()), (false, PlayState::Playing));
 
-        // Esc puts the timing back; tapping the last line finishes
+        play_to(&app, 300);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(sync(&app), Some((2, vec![300], false)), "the instrumental break is skipped");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(sync(&app).unwrap().0, 3, "→ skips a line");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.speed, 0.5);
+        for ms in [5400, 7500] {
+            play_to(&app, ms);
+            press(&mut app, KeyCode::Char(' '));
+        }
+        assert_eq!(sync(&app).unwrap().1, [300, 400, 500]);
+        play_to(&app, 8600);
+        press(&mut app, KeyCode::Char(' '));
+        assert!(app.overlay.is_none(), "four taps are enough");
+        assert_eq!((app.lyrics_offset_ms, app.speed), (450, 1.0), "their average, at the speed from before");
+
+        // Esc changes nothing; r counts down again before the line
         app.handle_action(Action::SyncLyrics);
-        play_to(&app, 2000);
-        tap(&mut app);
-        assert_eq!(app.lyrics_offset_ms, 1000);
-        app.handle_event(key(KeyCode::Esc));
-        assert_eq!((app.overlay.is_none(), app.lyrics_offset_ms), (true, 500));
-        app.overlay = Some(Overlay::SyncLyrics { line: 3, taps: Vec::new(), before: 500 });
-        play_to(&app, 5300);
-        tap(&mut app);
-        assert_eq!((app.overlay.is_none(), app.lyrics_offset_ms), (true, 300));
-        assert!(msg(&app).contains("synced"));
+        count_down(&mut app);
+        play_to(&app, 1000);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.overlay.is_none(), app.lyrics_offset_ms), (true, 450));
+        app.handle_action(Action::SyncLyrics);
+        count_down(&mut app);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!((sync(&app).unwrap().2, app.play_state()), (true, PlayState::Paused));
 
+        app.overlay = None;
         app.lyrics = None;
         app.handle_action(Action::SyncLyrics);
         assert!(app.overlay.is_none() && msg(&app).contains("no lyrics"));
