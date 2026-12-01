@@ -68,6 +68,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if !tabs.is_empty() {
         tab_bar(f.buffer_mut(), app, tabs, &mut hit);
     }
+    hit.bar = bar;
     let mini = player_bar::draw(f.buffer_mut(), app, bar, &mut hit);
     if !status.is_empty() {
         status_line(f.buffer_mut(), app, status, &mut hit);
@@ -507,6 +508,7 @@ mod tests {
                 focus: 2,
             }),
             Overlay::SyncLyrics { line: 1, taps: vec![400], before: 0 },
+            Overlay::UpNext { selected: 1 },
             Overlay::SyncLyrics { line: 0, taps: Vec::new(), before: -250 },
         ]
     }

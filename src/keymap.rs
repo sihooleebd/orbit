@@ -85,6 +85,7 @@ actions! {
     ClearQueue => "clear-queue", "Queue", "Clear the queue";
     ShuffleQueue => "shuffle-queue", "Queue", "Shuffle the queue order in place";
     Radio => "radio", "Queue", "Play the selection, then what sounds most like it";
+    QueuePeek => "queue-peek", "Queue", "Show what plays next in a popup over the player bar";
 
     ToggleFavorite => "toggle-favorite", "Library", "Favorite / unfavorite the selection";
     AddToPlaylist => "add-to-playlist", "Library", "Add selection to a playlist";
@@ -188,6 +189,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("D", "clear-queue"),
     ("X", "shuffle-queue"),
     ("M", "radio"),
+    ("u", "queue-peek"),
     ("f", "toggle-favorite"),
     ("P", "add-to-playlist"),
     ("N", "new-playlist"),

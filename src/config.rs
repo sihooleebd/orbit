@@ -219,7 +219,9 @@ impl Config {
             w.push(format!("config: ui.fps ({}) is above 240 and will be capped", u.fps));
         }
         let split: u32 = u.library_split.iter().map(|&x| u32::from(x)).sum();
-        if !(98..=102).contains(&split) {
+        if !(2..=3).contains(&u.library_split.len()) {
+            w.push("config: ui.library_split takes two numbers, [browse, tracks]".into());
+        } else if !(98..=102).contains(&split) {
             w.push(format!("config: ui.library_split adds up to {split}; it should be 100"));
         }
         if u.columns.is_empty() {
@@ -578,8 +580,9 @@ pub struct UiConfig {
     pub sort: SortKey,
     pub sort_desc: bool,
     pub columns: Vec<Column>,
-    /// Library pane widths in percent: [modes, groups, tracks].
-    pub library_split: [u16; 3],
+    /// Library column widths in percent: [browse, tracks]. An older [modes, groups, tracks] still
+    /// works (its last two count).
+    pub library_split: Vec<u16>,
     pub player_bar: BarPosition,
     pub progress: ProgressStyle,
     pub time_display: TimeDisplay,
@@ -616,7 +619,7 @@ impl Default for UiConfig {
             sort: SortKey::Default,
             sort_desc: false,
             columns: vec![Column::Index, Column::Title, Column::Artist, Column::Album, Column::Duration],
-            library_split: [16, 26, 58],
+            library_split: vec![26, 74],
             player_bar: BarPosition::Bottom,
             progress: ProgressStyle::Line,
             time_display: TimeDisplay::Elapsed,
@@ -852,8 +855,8 @@ sort_desc = false
 # Columns of track tables, in order: "index", "track", "title", "artist", "album", "album-artist",
 # "genre", "year", "duration", "plays", "format", "bitrate", "favorite".
 columns = ["index", "title", "artist", "album", "duration"]
-# Library pane widths in percent: [browse modes, groups, tracks] (should add up to 100).
-library_split = [16, 26, 58]
+# Library column widths in percent: [browse, tracks] (should add up to 100).
+library_split = [26, 74]
 # Player bar position: "top" or "bottom".
 player_bar = "bottom"
 # Progress bar: "line" (━━━●───), "block" (███░░░), "segments" (▰▰▰▱▱▱), "dots" (⣿⣿⣿⣀⣀⣀)
@@ -982,7 +985,7 @@ enabled = true
 #               seek-backward-large volume-up volume-down mute speed-up speed-down speed-reset
 #               toggle-shuffle cycle-repeat toggle-stop-after ab-loop sleep-timer
 #   Queue       enqueue play-next enqueue-all remove move-up move-down clear-queue shuffle-queue
-#               radio
+#               radio queue-peek
 #   Library     toggle-favorite add-to-playlist new-playlist rename-playlist save-queue cycle-sort
 #               reverse-sort cycle-browse-mode rescan download edit-tags
 #   View        cycle-visualizer toggle-lyrics toggle-art lyrics-offset-up lyrics-offset-down
@@ -1237,7 +1240,7 @@ mod tests {
         c.playback.speed_step = 0.0;
         c.playback.count_play_after = 1.5;
         c.ui.fps = 0;
-        c.ui.library_split = [30, 30, 30];
+        c.ui.library_split = vec![30, 60];
         c.ui.columns.clear();
         c.ui.theme = "nordd".into();
         c.visualizer.fft_size = 1000;

@@ -29,7 +29,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
 - **Lyrics**: synced `.lrc` lyrics highlight along with the song, **word by word like karaoke** when they have word timings, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net), word timings included where it has them. Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
 - **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
-  - play next, enqueue, reorder, save the queue as a playlist
+  - play next, enqueue, reorder, save the queue as a playlist; `u` (or ▤ in the player bar) shows what plays next from any tab
   - M3U8 playlists (it also finds `.m3u` files in your music folders)
   - smart lists: Favorites, Most Played, Recently Played, Recently Added, Never Played, Radio
 - **Download**: `w` (or `:download <url>`) fetches audio as mp3 with [yt-dlp](https://github.com/yt-dlp/yt-dlp), tags and cover art included, straight into your library.
@@ -52,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.2
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.3
 ```
 
 Or from a local clone (re-run to update):
@@ -151,7 +151,7 @@ These are the defaults. Change any of them in `[keys]`; `orbit keys` lists your 
 | `}` `{` · `\` | faster / slower · normal speed |
 | `s` · `r` · `x` | shuffle · repeat off/all/one · stop after this track |
 | `B` · `Z` | A-B loop (set A, set B, clear) · sleep timer (15…90 min, end of track, off) |
-| `a` · `i` · `A` · `M` | enqueue · play next · enqueue the whole list · radio from the selection |
+| `a` · `i` · `A` · `M` · `u` | enqueue · play next · enqueue the whole list · radio from the selection · what plays next (a popup over the player bar) |
 | `d` · `K` `J` · `D` · `X` | remove · move up / down · clear queue · shuffle the queue in place |
 | `f` · `P` · `N` · `R` · `W` | favorite · add to playlist · new playlist · rename · save queue as playlist |
 | `t` `T` · `b` · `U` · `w` · `e` | sort / reverse · browse mode · rescan · download · edit tags |

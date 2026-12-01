@@ -43,7 +43,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) -> Option<u
         text_area = Rect { x: inner.x + art_w + 3, width: inner.width.saturating_sub(art_w + 3), ..inner };
     }
     if let Some(rect) = plan.up_next {
-        for (cell, id) in up_next(f.buffer_mut(), app, rect) {
+        for (cell, id) in up_next(f.buffer_mut(), app, rect, None) {
             if let Some(t) = app.lib.get(id).cloned() {
                 app.art.render_thumb(&t, cell, f.buffer_mut(), &app.theme);
             }
@@ -306,8 +306,9 @@ fn ago(secs: u64) -> String {
 }
 
 /// The tracks that play next: with a cover each when the terminal draws images (two rows: title and
-/// length, then artist and album), else one row each. Returns where the covers go.
-fn up_next(buf: &mut Buffer, app: &App, rect: Rect) -> Vec<(Rect, TrackId)> {
+/// length, then artist and album), else one row each; `selected` (counting from the next track) is
+/// highlighted and kept in view. Returns where the covers go.
+pub(super) fn up_next(buf: &mut Buffer, app: &App, rect: Rect, selected: Option<usize>) -> Vec<(Rect, TrackId)> {
     let q = &app.queue;
     let upcoming: Vec<&Track> = q.up_next(q.len()).iter().filter_map(|&i| q.tracks.get(i)).filter_map(|&id| app.track(id)).collect();
     let (th, dim) = (&app.theme, widgets::dim(app));
@@ -319,8 +320,10 @@ fn up_next(buf: &mut Buffer, app: &App, rect: Rect) -> Vec<(Rect, TrackId)> {
     let covers = app.art.has_graphics();
     let per_track = if covers { 2 } else { 1 };
     let mut out = Vec::new();
-    for (k, t) in upcoming.iter().take((inner.height / per_track) as usize).enumerate() {
-        let y = inner.y + k as u16 * per_track;
+    let fits = (inner.height / per_track).max(1) as usize;
+    let first = selected.map_or(0, |s| s.saturating_sub(fits - 1));
+    for (row, (k, t)) in upcoming.iter().enumerate().skip(first).take(fits).enumerate() {
+        let y = inner.y + row as u16 * per_track;
         let mut x = inner.x;
         if covers && inner.width >= 30 {
             out.push((Rect::new(x, y, 4, 2), t.id));
@@ -340,6 +343,9 @@ fn up_next(buf: &mut Buffer, app: &App, rect: Rect) -> Vec<(Rect, TrackId)> {
             widgets::line(buf, x, y, truncate_spans(row, text_w as usize), text_w);
         }
         buf.set_stringn(inner.right().saturating_sub(length_w), y, &length, length_w as usize, dim);
+        if selected == Some(k) {
+            buf.set_style(Rect::new(x, y, inner.right().saturating_sub(x), per_track), Style::new().fg(th.sel_fg).bg(th.sel_bg));
+        }
     }
     out
 }

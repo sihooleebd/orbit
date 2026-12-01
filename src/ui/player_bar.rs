@@ -11,7 +11,7 @@ use ratatui::widgets::Widget;
 
 use super::text::{fit_spans, marquee, spans_width, truncate_spans, width};
 use super::widgets::{self, put};
-use crate::app::{App, Hit, Sleep, Tab};
+use crate::app::{App, Hit, Overlay, Sleep, Tab};
 use crate::config::ProgressStyle;
 use crate::keymap::Action;
 use crate::library::fmt_duration;
@@ -89,7 +89,8 @@ pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Optio
         let mut x = inner.right().saturating_sub(buttons_w);
         for (icon, action) in buttons {
             let bw = width(icon) as u16;
-            let style = if action == Action::TogglePause {
+            let open = action == Action::QueuePeek && matches!(app.overlay, Some(Overlay::UpNext { .. }));
+            let style = if action == Action::TogglePause || open {
                 widgets::accent(app).add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(app.theme.fg)
@@ -128,10 +129,15 @@ fn one_line(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
     widgets::line(buf, vx, area.y, volume, vw);
 }
 
-fn buttons(app: &App) -> [(&'static str, Action); 3] {
+/// Transport buttons, then (where the queue isn't on screen) the one opening the Up next popup.
+fn buttons(app: &App) -> Vec<(&'static str, Action)> {
     let i = &app.icons;
     let pp = if app.play_state() == PlayState::Playing { i.pause } else { i.play };
-    [(i.prev, Action::Prev), (pp, Action::TogglePause), (i.next, Action::Next)]
+    let mut v = vec![(i.prev, Action::Prev), (pp, Action::TogglePause), (i.next, Action::Next)];
+    if !matches!(app.tab, Tab::Queue | Tab::NowPlaying) {
+        v.push((i.queue, Action::QueuePeek));
+    }
+    v
 }
 
 /// State icon, then "Title — Artist · Album" scrolling as a marquee when it doesn't fit.

@@ -245,6 +245,8 @@ pub enum Overlay {
     /// Tap-to-sync for the playing track's lyrics: the line to tap for, the per-track offsets the
     /// taps so far point to, and the offset before (Esc puts it back).
     SyncLyrics { line: usize, taps: Vec<i64>, before: i32 },
+    /// What plays next, over the player bar; `selected` counts from the next track.
+    UpNext { selected: usize },
 }
 
 impl Overlay {
@@ -348,6 +350,8 @@ pub struct Hit {
     pub lyrics: Option<Rect>,
     /// The help overlay's real scroll limit (its lines minus one page), once drawn.
     pub help_max: Option<usize>,
+    /// The player bar (popups open next to it).
+    pub bar: Rect,
 }
 
 /// What a left-button drag adjusts (set on press, cleared on release).
@@ -1099,6 +1103,7 @@ impl App {
             Some(Overlay::PickPlaylist { .. }) => self.pick_key(key, action),
             Some(Overlay::Tags(_)) => self.tags_key(key),
             Some(Overlay::SyncLyrics { .. }) => self.sync_key(key),
+            Some(Overlay::UpNext { .. }) => self.peek_key(key, action),
             None => false,
         }
     }
@@ -1257,6 +1262,41 @@ impl App {
                 .collect();
             let _ = tx.send(Done::Tags { saved: paths.len() - errors.len(), errors });
         });
+    }
+
+    /// The Up next popup over the player bar, on the tabs that don't show the queue already.
+    fn toggle_queue_peek(&mut self) {
+        if matches!(self.overlay, Some(Overlay::UpNext { .. })) {
+            self.overlay = None;
+        } else if matches!(self.tab, Tab::Queue | Tab::NowPlaying) {
+            // the queue is on screen there
+        } else if self.queue.up_next(1).is_empty() {
+            self.flash("nothing up next", MsgKind::Info);
+        } else {
+            self.overlay = Some(Overlay::UpNext { selected: 0 });
+        }
+    }
+
+    /// ↑ ↓ pick a track, Enter plays it, Esc (or the key that opened the popup) closes it.
+    fn peek_key(&mut self, key: &KeyEvent, action: Option<Action>) -> bool {
+        let upcoming = self.queue.up_next(self.queue.len());
+        let Some(Overlay::UpNext { selected }) = &mut self.overlay else { return false };
+        match (key.code, action) {
+            (KeyCode::Esc, _) | (_, Some(Action::Back | Action::Quit | Action::QueuePeek)) => self.overlay = None,
+            (KeyCode::Up, _) | (_, Some(Action::Up)) => *selected = selected.saturating_sub(1),
+            (KeyCode::Down, _) | (_, Some(Action::Down)) => *selected = (*selected + 1).min(upcoming.len().saturating_sub(1)),
+            (KeyCode::Enter, _) | (_, Some(Action::Select)) => {
+                let pick = upcoming.get(*selected).copied();
+                self.overlay = None;
+                if let Some(i) = pick {
+                    self.queue.jump(i);
+                    self.note_skip();
+                    self.play_queue_current(Duration::ZERO, false);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Tap-to-sync: play from a few seconds before the first sung line (as shown now) and wait for
@@ -2260,6 +2300,7 @@ impl App {
                 self.open_tag_form(tracks);
             }
             Action::SyncLyrics => self.open_lyrics_sync(),
+            Action::QueuePeek => self.toggle_queue_peek(),
             Action::FetchLyrics => match self.now_playing().cloned() {
                 Some(track) => {
                     self.look_up_lyrics(&track, true);
@@ -5245,6 +5286,32 @@ mod tests {
         other.sort();
         assert_eq!(other, [Some("en"), Some("ko"), Some("ko")], "no Japanese, no unknowns");
         assert_eq!(app.similar(&[6], 10).len(), 7, "a seed of unknown language: any language");
+    }
+
+    #[test]
+    fn queue_peek_opens_where_the_queue_isnt_shown_and_jumps() {
+        let mut app = app_with(6, false);
+        app.queue.set(vec![0, 1, 2, 3], Some(0));
+        app.tab = Tab::Queue;
+        app.handle_action(Action::QueuePeek);
+        assert!(app.overlay.is_none(), "the queue is on screen");
+        app.tab = Tab::Library;
+        app.handle_action(Action::QueuePeek);
+        let selected = |app: &App| match app.overlay {
+            Some(Overlay::UpNext { selected }) => Some(selected),
+            _ => None,
+        };
+        assert_eq!(selected(&app), Some(0));
+        for _ in 0..5 {
+            app.handle_event(key(KeyCode::Down));
+        }
+        assert_eq!(selected(&app), Some(2), "three tracks up next");
+        app.handle_event(key(KeyCode::Up));
+        app.handle_event(key(KeyCode::Enter));
+        assert_eq!((app.overlay.is_none(), app.queue.current), (true, Some(2)));
+        app.handle_action(Action::QueuePeek);
+        app.handle_event(key(KeyCode::Char('u')));
+        assert!(app.overlay.is_none(), "its key closes it");
     }
 
     #[test]

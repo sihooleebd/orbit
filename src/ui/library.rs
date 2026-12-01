@@ -1,8 +1,6 @@
-//! Library tab: [browse modes] [groups of the mode] [tracks of the group]. Narrow terminals show
-//! fewer panes, always keeping the focused one and its nearest neighbour, so moving the focus
-//! drills down through them.
-
-use std::cmp::Reverse;
+//! Library tab: [browse: the modes, then the groups of the mode] [tracks of the group]. The modes
+//! and the groups are lists of their own (h/l move between them and on to the tracks); they share a
+//! column because the modes are only a handful. Narrow terminals show the focused column only.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -19,68 +17,37 @@ use crate::keymap::Action;
 use crate::library::{BrowseMode, fmt_duration};
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
-    let panes = visible_panes(&app.library_view, area.width);
-    let rects = pane_rects(app, area, &panes);
-    for (pane, rect) in panes.into_iter().zip(rects.iter().copied()) {
-        let focused = app.library_view.pane == pane;
-        match pane {
-            LibPane::Modes => modes(f.buffer_mut(), app, rect, focused, hit),
-            LibPane::Groups => groups(f.buffer_mut(), app, rect, focused, hit),
-            LibPane::Tracks => track_list(f.buffer_mut(), app, rect, focused, hit),
-        }
-    }
-}
-
-/// Panes that fit in `width`: 3 from ~90 columns, 2 from ~50, else just the focused one. The
-/// groups pane is skipped in the flat "All Tracks" mode (it has a single group) unless focused.
-fn visible_panes(v: &LibraryView, width: u16) -> Vec<LibPane> {
-    let mut panes = vec![LibPane::Modes, LibPane::Groups, LibPane::Tracks];
-    if v.mode == BrowseMode::Tracks && v.pane != LibPane::Groups {
-        panes.retain(|p| *p != LibPane::Groups);
-    }
-    let cap = if width >= 90 {
-        3
-    } else if width >= 50 {
-        2
+    let (browse_col, tracks_col) = visible_columns(&app.library_view, area.width);
+    let rects: Vec<Rect> = if browse_col && tracks_col {
+        let gap = u16::from(widgets::borders(app).is_none());
+        Layout::horizontal([Constraint::Length(browse_width(app, area.width)), Constraint::Fill(1)]).spacing(gap).split(area).to_vec()
     } else {
-        1
+        vec![area]
     };
-    while panes.len() > cap {
-        let focus = panes.iter().position(|p| *p == v.pane).unwrap_or(panes.len() - 1);
-        // drop the pane farthest from the focused one (the leftmost on ties)
-        let far = (0..panes.len()).max_by_key(|&i| (i.abs_diff(focus), Reverse(i))).unwrap_or(0);
-        panes.remove(far);
+    let mut rects = rects.into_iter();
+    if browse_col {
+        browse(f.buffer_mut(), app, rects.next().unwrap_or(area), hit);
     }
-    panes
+    if tracks_col {
+        let focused = app.library_view.pane == LibPane::Tracks;
+        track_list(f.buffer_mut(), app, rects.next().unwrap_or(area), focused, hit);
+    }
 }
 
-/// Widths from `ui.library_split` (percent of the full width), with minimums; the last pane takes
-/// what's left.
-fn pane_rects(app: &App, area: Rect, panes: &[LibPane]) -> Vec<Rect> {
-    let split = app.cfg.ui.library_split;
-    let total: u32 = panes.iter().map(|p| split[pane_index(*p)].max(1) as u32).sum();
-    let constraints: Vec<Constraint> = panes
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i + 1 == panes.len() {
-                return Constraint::Fill(1);
-            }
-            let pct = area.width as u32 * split[pane_index(*p)].max(1) as u32 / total;
-            let min = if *p == LibPane::Modes { 18 } else { 22 };
-            Constraint::Length((pct as u16).max(min).min(area.width / 2))
-        })
-        .collect();
-    let gap = u16::from(widgets::borders(app).is_none());
-    Layout::horizontal(constraints).spacing(gap).split(area).to_vec()
+/// (browse column, tracks column): both from 50 columns, else the focused one.
+fn visible_columns(v: &LibraryView, width: u16) -> (bool, bool) {
+    let on_tracks = v.pane == LibPane::Tracks;
+    if width >= 50 { (true, true) } else { (!on_tracks, on_tracks) }
 }
 
-fn pane_index(p: LibPane) -> usize {
-    match p {
-        LibPane::Modes => 0,
-        LibPane::Groups => 1,
-        LibPane::Tracks => 2,
-    }
+/// From `ui.library_split`: [browse, tracks] in percent (of an older [modes, groups, tracks], the
+/// last two); at least 24 cells, at most half.
+fn browse_width(app: &App, width: u16) -> u16 {
+    let (b, t) = match app.cfg.ui.library_split[..] {
+        [.., b, t] => (u32::from(b.max(1)), u32::from(t.max(1))),
+        _ => (26, 74),
+    };
+    ((u32::from(width) * b / (b + t)) as u16).max(24).min(width / 2)
 }
 
 fn mode_icon(app: &App, m: BrowseMode) -> &'static str {
@@ -95,17 +62,43 @@ fn mode_icon(app: &App, m: BrowseMode) -> &'static str {
     }
 }
 
-fn modes(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &mut Hit) {
-    let block = widgets::titles(widgets::panel(app, focused), vec![Span::raw("Browse")], Vec::new(), rect.width);
+/// The browse column: the modes, a divider naming the mode and its group count, then the groups.
+/// When the column is short the modes fold away, unless they have the focus (then the groups do).
+fn browse(buf: &mut Buffer, app: &mut App, rect: Rect, hit: &mut Hit) {
+    let pane = app.library_view.pane;
+    let block = widgets::titles(widgets::panel(app, pane != LibPane::Tracks), vec![Span::raw("Browse")], Vec::new(), rect.width);
     let inner = block.inner(rect);
+    block.render(rect, buf);
+    let n = BrowseMode::ALL.len() as u16;
+    let modes_h = if inner.height >= n + 4 || pane == LibPane::Modes { n.min(inner.height) } else { 0 };
+    if modes_h > 0 {
+        modes(buf, app, rect, Rect { height: modes_h, ..inner }, pane == LibPane::Modes, hit);
+    }
+    let rest = Rect { y: inner.y + modes_h, height: inner.height - modes_h, ..inner };
+    if rest.height >= 2 {
+        divider(buf, app, Rect { height: 1, ..rest }, pane == LibPane::Groups);
+        groups(buf, app, rect, Rect { y: rest.y + 1, height: rest.height - 1, ..rest }, pane == LibPane::Groups, hit);
+    }
+}
+
+/// "─ ◉ Artists · 42 ──────"
+fn divider(buf: &mut Buffer, app: &App, area: Rect, focused: bool) {
+    let v = &app.library_view;
+    let w = area.width as usize;
+    buf.set_stringn(area.x, area.y, "─".repeat(w), w, Style::new().fg(app.theme.border));
+    let label = format!(" {} {} · {} ", mode_icon(app, v.mode), v.mode.label(), v.groups.len());
+    let style = if focused { widgets::accent(app).add_modifier(Modifier::BOLD) } else { widgets::dim(app) };
+    buf.set_stringn(area.x + 1, area.y, label, w.saturating_sub(2), style);
+}
+
+fn modes(buf: &mut Buffer, app: &mut App, outer: Rect, area: Rect, focused: bool, hit: &mut Hit) {
     let v = &mut app.library_view;
     let selected = v.mode_state.selected().or_else(|| BrowseMode::ALL.iter().position(|m| *m == v.mode));
     let len = BrowseMode::ALL.len();
-    let offset = widgets::scroll_offset(v.mode_state.offset(), selected, len, inner.height as usize, 0);
+    let offset = widgets::scroll_offset(v.mode_state.offset(), selected, len, area.height as usize, 0);
     *v.mode_state.offset_mut() = offset;
     let app = &*app;
-    block.render(rect, buf);
-    let body = widgets::list(buf, app, rect, inner, len, offset, focused, |buf, i, row| {
+    let body = widgets::list(buf, app, outer, area, len, offset, focused, |buf, i, row| {
         let m = BrowseMode::ALL[i];
         let sel = Sel::of(selected == Some(i), focused);
         let current = m == app.library_view.mode;
@@ -120,19 +113,13 @@ fn modes(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &mut H
     hit.lists.push(ListHit { area: body, target: ListTarget::LibModes, offset, len });
 }
 
-fn groups(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &mut Hit) {
-    let v = &app.library_view;
-    let left = vec![Span::raw(format!("{} {}", mode_icon(app, v.mode), v.mode.label()))];
-    let right = vec![Span::styled(v.groups.len().to_string(), widgets::dim(app))];
-    let block = widgets::titles(widgets::panel(app, focused), left, right, rect.width);
-    let inner = block.inner(rect);
+fn groups(buf: &mut Buffer, app: &mut App, rect: Rect, inner: Rect, focused: bool, hit: &mut Hit) {
     let v = &mut app.library_view;
     let (len, selected) = (v.groups.len(), v.group_state.selected());
     let margin = app.cfg.ui.scroll_margin as usize;
     let offset = widgets::scroll_offset(v.group_state.offset(), selected, len, inner.height as usize, margin);
     *v.group_state.offset_mut() = offset;
     let app = &*app;
-    block.render(rect, buf);
     if len == 0 {
         let msg = if app.scan_progress.is_some() { "Scanning…" } else { "Nothing here" };
         widgets::empty_state(buf, inner, vec![Line::styled(msg, widgets::dim(app))]);
@@ -257,22 +244,13 @@ pub fn count(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
 
-    fn view(mode: BrowseMode, pane: LibPane) -> LibraryView {
-        LibraryView { mode, pane, ..LibraryView::default() }
-    }
-
     #[test]
-    fn panes_collapse_around_focus() {
-        use LibPane::*;
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Tracks), 120), [Modes, Groups, Tracks]);
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Tracks), 80), [Groups, Tracks]);
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Groups), 80), [Groups, Tracks]);
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Modes), 80), [Modes, Groups]);
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Modes), 40), [Modes]);
-        assert_eq!(visible_panes(&view(BrowseMode::Folders, Groups), 40), [Groups]);
-        // the single "All Tracks" group isn't worth a pane
-        assert_eq!(visible_panes(&view(BrowseMode::Tracks, Tracks), 120), [Modes, Tracks]);
-        assert_eq!(visible_panes(&view(BrowseMode::Tracks, Groups), 120), [Modes, Groups, Tracks]);
+    fn narrow_terminals_show_the_focused_column() {
+        let view = |pane| LibraryView { pane, ..LibraryView::default() };
+        assert_eq!(visible_columns(&view(LibPane::Tracks), 80), (true, true));
+        assert_eq!(visible_columns(&view(LibPane::Modes), 50), (true, true));
+        assert_eq!(visible_columns(&view(LibPane::Tracks), 40), (false, true));
+        assert_eq!(visible_columns(&view(LibPane::Groups), 40), (true, false));
     }
 
     #[test]
