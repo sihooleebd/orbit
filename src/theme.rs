@@ -150,6 +150,14 @@ impl Theme {
         }
     }
 
+    /// The color of a `[colors]` slot (the gradient's first for "gradient").
+    pub fn slot(&self, slot: &str) -> Option<Color> {
+        if slot == "gradient" {
+            return self.gradient.first().copied();
+        }
+        self.clone().slot_mut(slot).map(|c| *c)
+    }
+
     fn slot_mut(&mut self, slot: &str) -> Option<&mut Color> {
         Some(match slot {
             "bg" => &mut self.bg,
@@ -566,6 +574,7 @@ pub struct Icons {
     pub lyrics: &'static str,
     pub eq: &'static str,
     pub search: &'static str,
+    pub settings: &'static str,
     pub playing_marker: &'static str,
     pub selected_marker: &'static str,
 }
@@ -602,6 +611,7 @@ pub fn icons(set: IconSet) -> Icons {
             lyrics: "\u{f0370}",          // nf-md-microphone_variant
             eq: "\u{f066a}",              // nf-md-tune_vertical
             search: "\u{f0349}",          // nf-md-magnify
+            settings: "\u{f0493}",        // nf-md-cog
             playing_marker: "\u{f040a}",  // nf-md-play
             selected_marker: "\u{f0142}", // nf-md-chevron_right
         },
@@ -633,6 +643,7 @@ pub fn icons(set: IconSet) -> Icons {
             lyrics: "¶",
             eq: "≋",
             search: "⌕",
+            settings: "⚙",
             playing_marker: "▶",
             selected_marker: "›",
         },
@@ -664,6 +675,7 @@ pub fn icons(set: IconSet) -> Icons {
             lyrics: "\"",
             eq: "E",
             search: "?",
+            settings: "*",
             playing_marker: ">",
             selected_marker: "|",
         },

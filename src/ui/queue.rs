@@ -9,9 +9,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use super::tracks::{self, Gutter, Table};
+use super::tracks::{self, Gutter, TrackList};
 use super::widgets;
-use crate::app::{App, Hit, ListHit, ListTarget};
+use crate::app::App;
+use crate::view::{Hit, ListHit, ListTarget};
 use crate::keymap::Action;
 use crate::library::{fmt_duration, plural};
 use crate::queue::Repeat;
@@ -38,9 +39,9 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     let block = widgets::titles(widgets::panel(app, true), left, right, area.width);
     let block = widgets::titles_bottom(app, block, Vec::new(), remaining(app), area.width);
     let inner = block.inner(area);
-    let margin = app.cfg.ui.scroll_margin as usize;
+    let (margin, fits) = (app.cfg.ui.scroll_margin as usize, tracks::visible(app, inner));
     let st = &mut app.queue_state;
-    let offset = widgets::scroll_offset(st.offset(), st.selected(), len, tracks::body_height(inner), margin);
+    let offset = widgets::scroll_offset(st.offset(), st.selected(), len, fits, margin);
     *st.offset_mut() = offset;
     let buf = f.buffer_mut();
     block.render(area, buf);
@@ -48,26 +49,17 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
         widgets::empty_state(buf, inner, empty(app));
         return;
     }
-    let covers = {
-        let app = &*app;
-        let table = Table {
-            ids: &app.queue.tracks,
-            offset,
-            selected: app.queue_state.selected(),
-            focused: true,
-            gutter: Gutter::Queue,
-            sort: None,
-            art: true,
-        };
-        let body = tracks::draw(buf, app, area, inner, &table);
-        hit.lists.push(ListHit { area: body, target: ListTarget::Queue, offset, len });
-        tracks::cover_cells(app, &table, body)
+    let app = &*app;
+    let table = TrackList {
+        ids: &app.queue.tracks,
+        offset,
+        selected: app.queue_state.selected(),
+        focused: true,
+        gutter: Gutter::Queue,
+        sort: None,
     };
-    for (cell, id) in covers {
-        if let Some(t) = app.lib.get(id).cloned() {
-            app.art.render_thumb(&t, cell, buf, &app.theme);
-        }
-    }
+    let body = tracks::draw(buf, app, area, inner, &table, &mut hit.links);
+    hit.lists.push(ListHit { area: body, target: ListTarget::Queue, offset, len, rows: tracks::item_rows(app, inner) });
 }
 
 /// "▶ 3/42 · 1:02:13 left": position of the current entry and the time until the queue runs out.

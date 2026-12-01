@@ -10,11 +10,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use super::text::{fit_spans, home_relative, truncate_start, width};
-use super::tracks::{self, Gutter, Table};
+use super::tracks::{self, Gutter, TrackList};
 use super::widgets::{self, Sel};
-use crate::app::{App, Hit, LibPane, LibraryView, ListHit, ListTarget};
+use crate::app::App;
+use crate::view::{Hit, LibPane, LibraryView, ListHit, ListTarget};
 use crate::keymap::Action;
 use crate::library::{BrowseMode, fmt_duration, plural};
+use crate::queue::QueueSource;
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     let (browse_col, tracks_col) = visible_columns(&app.library_view, area.width);
@@ -114,7 +116,7 @@ fn modes(buf: &mut Buffer, app: &mut App, outer: Rect, area: Rect, focused: bool
         ];
         widgets::draw_row(buf, app, row, None, spans, sel);
     });
-    hit.lists.push(ListHit { area: body, target: ListTarget::LibModes, offset, len });
+    hit.lists.push(ListHit { area: body, target: ListTarget::LibModes, offset, len, rows: 1 });
 }
 
 fn groups(buf: &mut Buffer, app: &mut App, rect: Rect, inner: Rect, focused: bool, hit: &mut Hit) {
@@ -135,22 +137,31 @@ fn groups(buf: &mut Buffer, app: &mut App, rect: Rect, inner: Rect, focused: boo
         let g = &groups[i];
         let sel = Sel::of(selected == Some(i), focused);
         let content = row.width.saturating_sub(2) as usize;
+        // folders: the tree's lines (their start goes first when deep in a narrow column)
+        let guide = g.tree.as_ref().map_or("", |t| t.guide.as_str());
+        let guide = truncate_start(guide, content.saturating_sub(8));
+        let content = content.saturating_sub(width(&guide));
         // the name comes first (up to 16 cells); the detail gets what's left
-        let detail = fit_detail(&g.detail, content.saturating_sub(width(&g.name).min(16) + 1));
+        let label = g.label();
+        let detail = fit_detail(&g.detail, content.saturating_sub(width(label).min(16) + 1));
         let dw = width(&detail);
         let name_w = content.saturating_sub(if dw > 0 { dw + 1 } else { 0 });
-        // a folder path is told apart by its end: "…/ALI/Unknown Album"
-        let name = if app.library_view.mode == BrowseMode::Folders { truncate_start(&g.name, name_w) } else { g.name.as_str().into() };
-        let mut spans = fit_spans(vec![Span::styled(name, sel.main(app, Style::new().fg(app.theme.fg)))], name_w, false);
+        // a folder is told apart by its end: "…/ALI/Unknown Album"
+        let name = if app.library_view.mode == BrowseMode::Folders { truncate_start(label, name_w) } else { label.into() };
+        let mut spans = vec![Span::styled(guide, Style::new().fg(app.theme.border))];
+        spans.extend(fit_spans(vec![Span::styled(name, sel.main(app, Style::new().fg(app.theme.fg)))], name_w, false));
         if dw > 0 {
             spans.push(Span::raw(" "));
             spans.push(Span::styled(detail, widgets::dim(app)));
         }
-        let marker =
-            playing.filter(|id| g.tracks.contains(id)).map(|_| Span::styled(app.icons.playing_marker, Style::new().fg(app.theme.playing)));
+        // the playing marker on the group the queue plays as a whole, not on every group the track is in
+        let from_here = matches!(&app.queue.source, Some(QueueSource::Group { mode, name }) if *mode == app.library_view.mode && *name == g.name);
+        let marker = playing
+            .filter(|id| from_here && g.tracks.contains(id))
+            .map(|_| Span::styled(app.icons.playing_marker, Style::new().fg(app.theme.playing)));
         widgets::draw_row(buf, app, row, marker, spans, sel);
     });
-    hit.lists.push(ListHit { area: body, target: ListTarget::LibGroups, offset, len });
+    hit.lists.push(ListHit { area: body, target: ListTarget::LibGroups, offset, len, rows: 1 });
 }
 
 /// The group's "·"-separated detail with trailing parts dropped until it fits in `max` cells
@@ -166,7 +177,7 @@ fn fit_detail(detail: &str, max: usize) -> String {
 fn track_list(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &mut Hit) {
     let v = &app.library_view;
     let group = v.group_state.selected().and_then(|i| v.groups.get(i));
-    let name = group.map(|g| g.name.clone()).unwrap_or_else(|| v.mode.label().to_string());
+    let name = group.map(|g| g.label().to_string()).unwrap_or_else(|| v.mode.label().to_string());
     let len = v.tracks.len();
     let info = format!(" · {} · {}", plural(len, "track"), fmt_duration(app.lib.total_duration(&v.tracks)));
     let left = vec![Span::raw(name), Span::styled(info, widgets::dim(app).remove_modifier(Modifier::BOLD))];
@@ -174,28 +185,27 @@ fn track_list(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &
     let right = vec![Span::styled(format!("{} {arrow}", v.sort.label()), widgets::dim(app))];
     let block = widgets::titles(widgets::panel(app, focused), left, right, rect.width);
     let inner = block.inner(rect);
-    let margin = app.cfg.ui.scroll_margin as usize;
+    let (margin, fits) = (app.cfg.ui.scroll_margin as usize, tracks::visible(app, inner));
     let v = &mut app.library_view;
-    let offset = widgets::scroll_offset(v.track_state.offset(), v.track_state.selected(), len, tracks::body_height(inner), margin);
+    let offset = widgets::scroll_offset(v.track_state.offset(), v.track_state.selected(), len, fits, margin);
     *v.track_state.offset_mut() = offset;
-    let app = &*app;
     block.render(rect, buf);
     if len == 0 {
         widgets::empty_state(buf, inner, empty_library(app, inner.width as usize));
         return;
     }
+    let app = &*app;
     let v = &app.library_view;
-    let table = Table {
+    let table = TrackList {
         ids: &v.tracks,
         offset,
         selected: v.track_state.selected(),
         focused,
         gutter: Gutter::Playing,
         sort: Some((v.sort, v.sort_desc)),
-        art: false,
     };
-    let body = tracks::draw(buf, app, rect, inner, &table);
-    hit.lists.push(ListHit { area: body, target: ListTarget::LibTracks, offset, len });
+    let body = tracks::draw(buf, app, rect, inner, &table, &mut hit.links);
+    hit.lists.push(ListHit { area: body, target: ListTarget::LibTracks, offset, len, rows: tracks::item_rows(app, inner) });
 }
 
 /// Placeholder for an empty track list: scan progress, "no music found" with where to configure

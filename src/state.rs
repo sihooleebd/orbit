@@ -9,10 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::app::Tab;
+use crate::view::Tab;
 use crate::config::EqSettings;
 use crate::library::BrowseMode;
-use crate::queue::Repeat;
+use crate::queue::{QueueSource, Repeat};
 use crate::radio::RadioLanguage;
 use crate::visualizer::VisMode;
 
@@ -59,6 +59,8 @@ pub struct Session {
     pub time_remaining: Option<bool>,
     /// The last `radio sameLang|diffLang|anyLang`.
     pub radio_language: RadioLanguage,
+    /// The group or playlist the queue was started from.
+    pub queue_source: Option<QueueSource>,
 }
 
 impl Default for Session {
@@ -87,6 +89,7 @@ impl Default for Session {
             mini_visualizer: None,
             time_remaining: None,
             radio_language: RadioLanguage::Any,
+            queue_source: None,
         }
     }
 }

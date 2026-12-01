@@ -7,12 +7,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use super::text::{fit_spans, width};
-use super::tracks::{self, Gutter, Table};
+use super::tracks::{self, Gutter, TrackList};
 use super::widgets::{self, Sel};
-use crate::app::{App, Hit, ListHit, ListTarget, PlPane, PlaylistEntry};
+use crate::app::App;
+use crate::view::{Hit, ListHit, ListTarget, PlPane, PlaylistEntry};
 use crate::keymap::Action;
 use crate::library::{fmt_duration, plural};
 use crate::playlist::Smart;
+use crate::queue::QueueSource;
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     let pane = app.playlist_view.pane;
@@ -57,6 +59,7 @@ fn entry_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
     let app = &*app;
     let buf = f.buffer_mut();
     block.render(rect, buf);
+    let playing = app.now_playing();
     let body = widgets::list(buf, app, rect, inner, len, offset, focused, |buf, i, row| {
         let e = entries[i];
         let sel = Sel::of(selected == Some(i), focused);
@@ -87,9 +90,22 @@ fn entry_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
             spans.push(Span::raw(" "));
             spans.push(Span::styled(detail, widgets::dim(app)));
         }
-        widgets::draw_row(buf, app, row, None, spans, sel);
+        // the playing marker on the playlist the queue plays as a whole (and while the playing track
+        // is one of its own, not one played on its own since)
+        let has_playing = playing.is_some_and(|t| match (e, &app.queue.source) {
+            (PlaylistEntry::User(j), Some(QueueSource::Playlist(path))) => {
+                app.playlists.lists.get(j).is_some_and(|p| p.path == *path && p.tracks.contains(&t.path))
+            }
+            // smart playlists are only worked out for the selected one
+            (PlaylistEntry::Smart(s), Some(QueueSource::Smart(from))) => {
+                s == *from && (selected != Some(i) || app.playlist_view.tracks.contains(&t.id))
+            }
+            _ => false,
+        });
+        let marker = has_playing.then(|| Span::styled(app.icons.playing_marker, Style::new().fg(app.theme.playing)));
+        widgets::draw_row(buf, app, row, marker, spans, sel);
     });
-    hit.lists.push(ListHit { area: body, target: ListTarget::PlLists, offset, len });
+    hit.lists.push(ListHit { area: body, target: ListTarget::PlLists, offset, len, rows: 1 });
 }
 
 fn track_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry], focused: bool, hit: &mut Hit) {
@@ -113,22 +129,21 @@ fn track_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
     };
     let block = widgets::titles(widgets::panel(app, focused), left, missing, rect.width);
     let inner = block.inner(rect);
-    let margin = app.cfg.ui.scroll_margin as usize;
+    let (margin, fits) = (app.cfg.ui.scroll_margin as usize, tracks::visible(app, inner));
     let st = &mut app.playlist_view.track_state;
-    let offset = widgets::scroll_offset(st.offset(), st.selected(), len, tracks::body_height(inner), margin);
+    let offset = widgets::scroll_offset(st.offset(), st.selected(), len, fits, margin);
     *st.offset_mut() = offset;
-    let app = &*app;
     let buf = f.buffer_mut();
     block.render(rect, buf);
     if len == 0 {
         widgets::empty_state(buf, inner, empty(app, entry));
         return;
     }
+    let app = &*app;
     let pv = &app.playlist_view;
-    let table =
-        Table { ids: &pv.tracks, offset, selected: pv.track_state.selected(), focused, gutter: Gutter::Playing, sort: None, art: false };
-    let body = tracks::draw(buf, app, rect, inner, &table);
-    hit.lists.push(ListHit { area: body, target: ListTarget::PlTracks, offset, len });
+    let table = TrackList { ids: &pv.tracks, offset, selected: pv.track_state.selected(), focused, gutter: Gutter::Playing, sort: None };
+    let body = tracks::draw(buf, app, rect, inner, &table, &mut hit.links);
+    hit.lists.push(ListHit { area: body, target: ListTarget::PlTracks, offset, len, rows: tracks::item_rows(app, inner) });
 }
 
 fn empty(app: &App, entry: Option<PlaylistEntry>) -> Vec<Line<'static>> {

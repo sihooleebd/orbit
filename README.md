@@ -15,7 +15,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
 <p align="center"><img src="assets/overview.png" width="860" alt="The library, browsing a folder, with the playing track highlighted"></p>
 
 - **Radio**: orbit fingerprints every track in the background (MFCC timbre plus spectral features) and plays what sounds alike. `M` starts a radio from the selected track, album or artist, in any language, the same one, or only others; the **Radio** smart playlist fills itself from what you've been playing.
-- **Library**: browse by folder, artist, album, genre, year or all tracks, with 10 sort orders. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant, and files you add, remove or retag show up within a minute on their own.
+- **Library**: browse a folder tree (every folder open, only those with music; a folder plays everything under it), artists, albums, genres, years or all tracks, with 10 sort orders. Click an artist or album name anywhere to open it here. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant, and files you add, remove or retag show up within a minute on their own.
 - **Tag editor**: `e` fixes the title, artist, album, album artist, genre, year and track number of a track, or of a whole album at once.
 - **Search**: fzf-style fuzzy search across title, artist, album and file name. It has field filters (`a:yoasobi y:2019-`) and treats katakana and hiragana, full-width and half-width characters, and accented letters as equal.
 - **Playback**:
@@ -25,9 +25,9 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - volume up to 150 %, ReplayGain, short fades on pause and resume
 - **10-band equalizer**: 14 presets plus custom curves. Changes apply live, without glitches.
 - **Now Playing**: big album art next to the details (format, plays and skips, track N of M, when it was added and last played), the lyrics, an **Up next** list with covers, and the visualizer.
-- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with thumbnails in the player bar, the Queue and Up next; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
+- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, on every track card (Library, Queue, Playlists, Up next) and in the player bar; truecolor half-blocks elsewhere. `c` turns them all off. Tracks without a cover get a generated one.
 - **Lyrics**: synced `.lrc` lyrics highlight along with the song, **word by word like karaoke** when they have word timings, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net), word timings included where it has them. Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
-- **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
+- **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose tape winds from reel to reel as the song plays, its waveform on the tape), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
   - play next, enqueue, reorder, save the queue as a playlist; `u` (or ▤ in the player bar) shows what plays next from any tab
   - M3U8 playlists (it also finds `.m3u` files in your music folders)
@@ -36,7 +36,8 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
 - **Customizable**:
   - 32 themes plus per-slot color overrides
   - Nerd Font, Unicode or ASCII icons
-  - 5 border styles, 5 progress-bar styles, 13 table columns, a compact mode
+  - track cards with covers, or a compact layout with tables (13 columns to choose from)
+  - 5 border styles, 5 progress-bar styles
   - every key can be remapped, including to `:commands`
   - the config reloads live
 - **Control from anywhere**: hardware media keys and the system Now Playing panel with the cover (Control Center and the lock screen, MPRIS on Linux), plus `orbit ctl next` and `orbit ctl status "{artist} - {title}"` for hotkeys and status bars. Desktop notifications, terminal title, mouse support, and session restore (queue, position, EQ, modes).
@@ -52,7 +53,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.6
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.7
 ```
 
 Or from a local clone (re-run to update):
@@ -79,7 +80,7 @@ orbit ~/Music/LocalFiles/Jpop  # play a folder right away
 orbit --volume 40%             # start quieter
 ```
 
-Inside orbit: `?` shows every key and command, `/` searches, `:` opens the command line. Tabs: `1` Library · `2` Queue · `3` Playlists · `4` Now Playing · `5` Equalizer. A big terminal window looks best. In VS Code, maximize the terminal panel or run "Terminal: Move Terminal into Editor Area".
+Inside orbit: `?` shows every key and command, `/` searches, `:` opens the command line. Tabs: `1` Library · `2` Queue · `3` Playlists · `4` Settings (the equalizer is one of its pages). Click the player bar (or press `0`) to open Now Playing, and again to go back. A big terminal window looks best. In VS Code, maximize the terminal panel or run "Terminal: Move Terminal into Editor Area".
 
 ## Screenshots
 
@@ -101,7 +102,7 @@ A radio from one track (`M`), and fuzzy search (`/`) across Japanese, Korean and
   </tr>
 </table>
 
-The equalizer (`5`) and the help screen (`?`):
+The equalizer (a page of Settings) and the help screen (`?`):
 
 <table>
   <tr>
@@ -133,13 +134,13 @@ The equalizer (`5`) and the help screen (`?`):
 
 ## Keys
 
-These are the defaults. Change any of them in `[keys]`; `orbit keys` lists your current bindings.
+These are the defaults. Rebind them on the Settings tab's key pages (enter, then the new key) or in `[keys]`; `orbit keys` lists your current bindings.
 
 | Key | Action |
 |---|---|
 | `q` `ctrl+c` | quit |
 | `?` · `/` · `:` | help · search · command line |
-| `1`–`5` · `[` `]` | switch tab · previous / next tab |
+| `1`–`4` · `[` `]` · `0` | switch tab · previous / next tab · Now Playing (or click the player bar) |
 | `j` `k` `↑` `↓` · `g` `G` · `ctrl+d` `ctrl+u` | move · top / bottom · page down / up |
 | `h` `l` `←` `→` · `tab` | switch pane (library: browse → groups → tracks) |
 | `enter` · `esc` | play / open · back / close |
@@ -157,12 +158,14 @@ These are the defaults. Change any of them in `[keys]`; `orbit keys` lists your 
 | `t` `T` · `b` · `U` · `w` · `e` | sort / reverse · browse mode · rescan · download · edit tags |
 | `v` · `y` · `L` · `c` | visualizer style · lyrics · look up lyrics online · album art |
 | `(` `)` · `Y` | lyrics timing ∓250 ms · sync the lyrics by tapping along |
-| `E` · `ctrl+n` `ctrl+p` | EQ on/off · next / previous preset (in the EQ tab: `h` `l` pick a band, `j` `k` adjust it) |
-| `ctrl+t` · `ctrl+e` · `ctrl+b` · `ctrl+v` | next theme · elapsed/remaining time · compact layout · mini visualizer |
+| `E` · `ctrl+n` `ctrl+p` | EQ on/off · next / previous preset (on its Settings page: `h` `l` pick a band, `j` `k` adjust it) |
+| `ctrl+t` · `ctrl+e` · `ctrl+b` · `ctrl+v` | next theme · elapsed/remaining time · compact layout (tables instead of track cards) · mini visualizer |
 | `ctrl+r` · `ctrl+l` | reload config · redraw |
 
 Mouse:
 - click a tab, row or button
+- click the player bar to open Now Playing, and again to go back
+- click an artist or album name to open it in the Library
 - double-click to play
 - scroll lists, the lyrics or the volume
 - click the progress bar to seek
@@ -246,7 +249,9 @@ orbit check             # reports every problem in your config, with typo sugges
 orbit --list-themes     # themes with color swatches
 ```
 
-Every option is optional. Change the file and press `ctrl+r` (or run `:reload`) to apply it without restarting. Some examples:
+The Settings tab (`4`) changes every option in place: switches, sliders with their units, choices with a preview (themes show their colors, borders their corners), the equalizer, the theme's single colors and the keys. `←` `→` adjust, `enter` toggles or asks for a value, `d` goes back to the default. Changes are written to config.toml, keeping its comments, and apply right away.
+
+Every option is optional. Change the file by hand and press `ctrl+r` (or run `:reload`) to apply it without restarting. Some examples:
 
 ```toml
 [library]
@@ -258,7 +263,7 @@ theme = "catppuccin-mocha"
 icons = "nerd"                   # needs a Nerd Font; "unicode" and "ascii" work everywhere
 border = "rounded"               # rounded | plain | double | thick | none
 progress = "gradient"            # line | block | segments | dots | gradient
-columns = ["index", "title", "artist", "album", "year", "duration", "favorite"]
+columns = ["index", "title", "artist", "album", "year", "duration", "favorite"]   # compact layout's tables
 dynamic_accent = true            # tint the accent color from the album art
 
 [lyrics]

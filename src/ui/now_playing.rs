@@ -1,4 +1,4 @@
-//! Now Playing tab: album art, track details, lyrics (synced lines follow playback, karaoke style
+//! Now Playing (opened from the player bar): album art, track details, lyrics (synced lines follow playback, karaoke style
 //! with word timings), what plays next and the big visualizer. On small terminals the art goes
 //! first, then the lyrics.
 
@@ -12,12 +12,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use super::text::{home_relative, marquee, truncate_spans, truncate_start, width, wrap};
-use super::widgets;
-use crate::app::{App, Hit, Sleep};
+use super::text::{home_relative, marquee, truncate_start, width, wrap};
+use super::tracks::{self, CARD, CardLook};
+use super::widgets::{self, Sel};
+use crate::app::App;
+use crate::view::{Hit, Link, Sleep};
 use crate::config::Align;
 use crate::keymap::Action;
-use crate::library::{Track, TrackId, fmt_duration, plural};
+use crate::library::{Track, fmt_duration, plural};
 use crate::lyrics::Lyrics;
 use crate::visualizer::{VisMode, Visualizer, band_count};
 
@@ -43,15 +45,11 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) -> Option<u
         text_area = Rect { x: inner.x + art_w + 3, width: inner.width.saturating_sub(art_w + 3), ..inner };
     }
     if let Some(rect) = plan.up_next {
-        for (cell, id) in up_next(f.buffer_mut(), app, rect, None) {
-            if let Some(t) = app.lib.get(id).cloned() {
-                app.art.render_thumb(&t, cell, f.buffer_mut(), &app.theme);
-            }
-        }
+        up_next(f.buffer_mut(), app, rect, None, &mut hit.links);
     }
     let app = &*app;
     let buf = f.buffer_mut();
-    details(buf, app, text_area, plan.up_next.is_none());
+    details(buf, app, text_area, plan.up_next.is_none(), &mut hit.links);
     if let Some(rect) = plan.lyrics {
         lyrics_pane(buf, app, rect, hit);
     }
@@ -87,7 +85,7 @@ fn plan(app: &App, area: Rect) -> Plan {
     }
     let mut next_h = 0;
     if rest >= 3 * chrome + 8 && !app.queue.up_next(1).is_empty() && app.now_playing().is_some() {
-        next_h = up_next_height(app, 6).min(rest / 2);
+        next_h = up_next_height(app, 4).min(rest / 2);
         rest -= next_h;
     }
     if rest < chrome + 2 {
@@ -121,7 +119,7 @@ fn info_block(app: &App, w: u16) -> ratatui::widgets::Block<'static> {
 /// Title, artist, album, genre, technical details, stats, the album, history, file and (`show_next`)
 /// what's next — lower-priority lines are dropped when the area is short; vertically centered when
 /// there's room to spare.
-fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool) {
+fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool, links: &mut Vec<(Rect, Link)>) {
     if area.is_empty() {
         return;
     }
@@ -135,6 +133,8 @@ fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool) {
     let fg = Style::new().fg(th.fg);
     let icon = |s: &'static str| Span::styled(format!("{s} "), Style::new().fg(th.accent2));
     let mut items: Vec<(u8, Line<'static>)> = Vec::new();
+    // the item index of the artist and of the album line (their names are links)
+    let (artist_item, album_item) = (1, 2);
     let title = Span::styled(t.title.clone(), widgets::accent(app).add_modifier(Modifier::BOLD));
     items.push((10, Line::from(marquee(vec![title], w, app.position()))));
     items.push((9, Line::from(vec![icon(app.icons.artist), Span::styled(t.artist.clone(), Style::new().fg(th.accent2))])));
@@ -180,13 +180,21 @@ fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool) {
     keep.sort_by_key(|&i| Reverse(items[i].0));
     keep.truncate(area.height as usize);
     keep.sort_unstable();
-    let mut lines: Vec<Line> = keep.into_iter().map(|i| items[i].1.clone()).collect();
-    while lines.last().is_some_and(|l| l.spans.is_empty()) {
+    let mut lines: Vec<(usize, Line)> = keep.into_iter().map(|i| (i, items[i].1.clone())).collect();
+    while lines.last().is_some_and(|(_, l)| l.spans.is_empty()) {
         lines.pop();
     }
     let top = area.y + (area.height - lines.len() as u16) / 2;
-    for (k, l) in lines.into_iter().enumerate() {
-        widgets::line(buf, area.x, top + k as u16, super::text::truncate_spans(l.spans, w), area.width);
+    for (k, (i, l)) in lines.into_iter().enumerate() {
+        let y = top + k as u16;
+        // after the icon
+        let x = area.x + l.spans.first().map_or(0, |s| s.width() as u16);
+        if i == artist_item {
+            tracks::link(links, x, y, area.right(), &t.artist, Link::Artist(t.id));
+        } else if i == album_item {
+            tracks::link(links, x, y, area.right(), &t.album, Link::Album(t.id));
+        }
+        widgets::line(buf, area.x, y, super::text::truncate_spans(l.spans, w), area.width);
     }
 }
 
@@ -306,54 +314,32 @@ fn ago(secs: u64) -> String {
 
 /// Rows Up next takes to list up to `max` upcoming tracks, its border included.
 pub(super) fn up_next_height(app: &App, max: usize) -> u16 {
-    let per_track = if app.art.has_graphics() { 2 } else { 1 };
-    app.queue.up_next(max).len().max(1) as u16 * per_track + 2
+    app.queue.up_next(max).len().max(1) as u16 * CARD + 2
 }
 
-/// The tracks that play next: with a cover each when the terminal draws images (two rows: title and
-/// length, then artist and album), else one row each; `selected` (counting from the next track) is
-/// highlighted and kept in view. Returns where the covers go.
-pub(super) fn up_next(buf: &mut Buffer, app: &App, rect: Rect, selected: Option<usize>) -> Vec<(Rect, TrackId)> {
+/// The tracks that play next, as track cards numbered in play order; `selected` (counting from the
+/// next track) is highlighted and kept in view.
+pub(super) fn up_next(buf: &mut Buffer, app: &App, rect: Rect, selected: Option<usize>, links: &mut Vec<(Rect, Link)>) {
     let q = &app.queue;
     let upcoming: Vec<&Track> = q.up_next(q.len()).iter().filter_map(|&i| q.tracks.get(i)).filter_map(|&id| app.track(id)).collect();
-    let (th, dim) = (&app.theme, widgets::dim(app));
+    let dim = widgets::dim(app);
     let left: Duration = upcoming.iter().map(|t| t.duration).sum();
     let right = vec![Span::styled(format!("{} · {} left", plural(upcoming.len(), "track"), fmt_duration(left)), dim)];
     // as a popup (with a selection) it has the focus
     let block = widgets::titles(widgets::panel(app, selected.is_some()), vec![Span::raw(format!("{} Up next", app.icons.queue))], right, rect.width);
     let inner = block.inner(rect);
     block.render(rect, buf);
-    let covers = app.art.has_graphics();
-    let per_track = if covers { 2 } else { 1 };
-    let mut out = Vec::new();
-    let fits = (inner.height / per_track).max(1) as usize;
+    let per = tracks::card_rows(inner.height);
+    let fits = (inner.height / per).max(1) as usize;
     let first = selected.map_or(0, |s| s.saturating_sub(fits - 1));
-    for (row, (k, t)) in upcoming.iter().enumerate().skip(first).take(fits).enumerate() {
-        let y = inner.y + row as u16 * per_track;
-        let mut x = inner.x;
-        if covers && inner.width >= 30 {
-            out.push((Rect::new(x, y, 4, 2), t.id));
-            x += 6;
-        }
-        let length = fmt_duration(t.duration);
-        let length_w = width(&length) as u16;
-        let text_w = inner.right().saturating_sub(x + length_w + 2);
-        let title = Span::styled(t.title.clone(), Style::new().fg(th.fg).add_modifier(Modifier::BOLD));
-        let by = vec![Span::styled(t.artist.clone(), Style::new().fg(th.accent2)), Span::styled(" · ", dim), Span::styled(t.album.clone(), dim)];
-        if covers {
-            widgets::line(buf, x, y, truncate_spans(vec![title], text_w as usize), text_w);
-            widgets::line(buf, x, y + 1, truncate_spans(by, text_w as usize), text_w);
-        } else {
-            let mut row = vec![Span::styled(format!("{:>2}  ", k + 1), dim), title, Span::styled(" — ", dim)];
-            row.extend(by);
-            widgets::line(buf, x, y, truncate_spans(row, text_w as usize), text_w);
-        }
-        buf.set_stringn(inner.right().saturating_sub(length_w), y, &length, length_w as usize, dim);
-        if selected == Some(k) {
-            buf.set_style(Rect::new(x, y, inner.right().saturating_sub(x), per_track), Style::new().fg(th.sel_fg).bg(th.sel_bg));
-        }
+    let shown: Vec<(usize, &Track)> = upcoming.into_iter().enumerate().skip(first).take(fits).collect();
+    let time_w = tracks::time_width(app, shown.iter().map(|(_, t)| &t.id));
+    for (row, (k, t)) in shown.into_iter().enumerate() {
+        let area = Rect::new(inner.x, inner.y + row as u16 * per, inner.width, per.min(inner.height));
+        let order = Span::styled((k + 1).to_string(), if k == 0 { widgets::accent(app) } else { dim });
+        let look = CardLook { marker: Some(order), sel: if selected == Some(k) { Sel::Focused } else { Sel::No }, tint: None, time_w };
+        tracks::card(buf, app, area, t, look, links);
     }
-    out
 }
 
 fn lyrics_pane(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
@@ -553,7 +539,9 @@ fn visualizer(buf: &mut Buffer, app: &App, rect: Rect) -> usize {
         let base = "▁".repeat(inner.width as usize);
         buf.set_stringn(inner.x, inner.bottom() - 1, base, inner.width as usize, Style::new().fg(app.theme.border));
     }
-    Visualizer { analyzer: &app.analyzer, cfg, theme: &app.theme, mode: app.vis_mode }.render(area, buf);
+    let progress = app.duration().filter(|d| !d.is_zero()).map_or(0.0, |d| app.position().as_secs_f32() / d.as_secs_f32());
+    let label = app.now_playing().map_or("", |t| t.title.as_str());
+    Visualizer { analyzer: &app.analyzer, cfg, theme: &app.theme, mode: app.vis_mode, progress, label }.render(area, buf);
     n
 }
 

@@ -162,6 +162,24 @@ pub struct Group {
     pub detail: String,
     /// In the group's natural order (SortKey::Default).
     pub tracks: Vec<TrackId>,
+    /// Folders: where the group sits in the folder tree (`name` is its full path).
+    pub tree: Option<TreeRow>,
+}
+
+/// A folder's row in the folder tree.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TreeRow {
+    /// The lines leading to it, e.g. "│  ├─ " (empty for a top folder).
+    pub guide: String,
+    /// Its name; "Artist/Album" for a folder that holds nothing but one other folder.
+    pub label: String,
+}
+
+impl Group {
+    /// What the groups pane shows for it.
+    pub fn label(&self) -> &str {
+        self.tree.as_ref().map_or(&self.name, |t| &t.label)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -249,7 +267,7 @@ impl Library {
             BrowseMode::Years => self.year_groups(),
             BrowseMode::Tracks => {
                 let ids = self.sorted(self.all_ids(), cmp_title_order);
-                vec![Group { name: "All Tracks".into(), detail: self.count_time(&ids), tracks: ids }]
+                vec![Group { name: "All Tracks".into(), detail: self.count_time(&ids), tracks: ids, tree: None }]
             }
         }
     }
@@ -363,26 +381,61 @@ impl Library {
         format!("{} · {}", plural(ids.len(), "track"), fmt_duration(self.total_duration(ids)))
     }
 
+    /// Folders as a tree, every folder open: each top folder (a library folder, or the folder files
+    /// from outside were added from), then the folders under it that hold music, depth first in
+    /// natural name order. A folder holding nothing but one other folder shares its row
+    /// ("Artist/Album"). A folder's tracks are all the tracks under it, its own first.
     fn folder_groups(&self) -> Vec<Group> {
-        let mut groups: Vec<(String, Group)> = self
-            .bucket(|t| t.path.parent().map(Path::to_path_buf))
-            .into_iter()
-            .map(|ids| {
-                let ids = self.sorted(ids, cmp_folder_order);
-                let t = &self.tracks[ids[0]];
-                let name = match t.folder.as_str() {
-                    "." => t.path.parent().and_then(Path::file_name).map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned()),
-                    folder => folder.to_string(),
-                };
-                (t.folder.clone(), Group { name, detail: self.count_time(&ids), tracks: ids })
-            })
-            .collect();
-        groups.sort_by(|(a, ga), (b, gb)| {
-            ((a != ".").cmp(&(b != ".")))
-                .then_with(|| natural_path_cmp(a, b))
-                .then_with(|| self.tracks[ga.tracks[0]].path.cmp(&self.tracks[gb.tracks[0]].path))
-        });
-        groups.into_iter().map(|(_, g)| g).collect()
+        #[derive(Default)]
+        struct Node<'a> {
+            own: Vec<TrackId>,
+            kids: HashMap<&'a str, Node<'a>>,
+        }
+        let mut tops: HashMap<&Path, Node> = HashMap::new();
+        for t in &self.tracks {
+            let Some(dir) = t.path.parent() else { continue };
+            // `folder` is the path from the track's top folder down to its own
+            let rel: Vec<&str> = if t.folder == "." { Vec::new() } else { t.folder.split('/').collect() };
+            let top = dir.ancestors().nth(rel.len()).unwrap_or(dir);
+            let mut node = tops.entry(top).or_default();
+            for part in rel {
+                node = node.kids.entry(part).or_default();
+            }
+            node.own.push(t.id);
+        }
+
+        fn walk(lib: &Library, node: &Node, path: PathBuf, label: String, guide: String, under: String, out: &mut Vec<Group>) -> Vec<TrackId> {
+            let (mut node, mut path, mut label) = (node, path, label);
+            while node.own.is_empty() && node.kids.len() == 1 {
+                let Some((name, kid)) = node.kids.iter().next() else { break };
+                label = format!("{label}/{name}");
+                path = path.join(name);
+                node = kid;
+            }
+            let at = out.len();
+            out.push(Group { name: path.to_string_lossy().into_owned(), tree: Some(TreeRow { guide, label }), ..Group::default() });
+            let mut tracks = lib.sorted(node.own.clone(), cmp_folder_order);
+            let mut kids: Vec<(&&str, &Node)> = node.kids.iter().collect();
+            kids.sort_by(|a, b| natural_cmp(a.0, b.0).then_with(|| a.0.cmp(b.0)));
+            let last = kids.len().saturating_sub(1);
+            for (k, (name, kid)) in kids.into_iter().enumerate() {
+                let (branch, pass) = if k == last { ("└─ ", "   ") } else { ("├─ ", "│  ") };
+                tracks.extend(walk(lib, kid, path.join(name), name.to_string(), format!("{under}{branch}"), format!("{under}{pass}"), out));
+            }
+            out[at].detail = lib.count_time(&tracks);
+            out[at].tracks = tracks.clone();
+            tracks
+        }
+
+        // the library folders first, in their order, then the others by path
+        let mut tops: Vec<(&Path, Node)> = tops.into_iter().collect();
+        tops.sort_by_key(|(p, _)| (self.roots.iter().position(|r| r == p).unwrap_or(usize::MAX), p.to_path_buf()));
+        let mut out = Vec::new();
+        for (top, node) in &tops {
+            let label = top.file_name().map_or_else(|| top.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            walk(self, node, top.to_path_buf(), label, String::new(), String::new(), &mut out);
+        }
+        out
     }
 
     fn artist_groups(&self) -> Vec<Group> {
@@ -393,7 +446,7 @@ impl Library {
                 let ids = self.sorted(ids, cmp_album_order);
                 let albums = self.count_distinct(&ids, |t| t.album.to_lowercase());
                 let detail = format!("{} · {}", plural(albums, "album"), plural(ids.len(), "track"));
-                Group { name: self.tracks[ids[0]].artist.clone(), detail, tracks: ids }
+                Group { name: self.tracks[ids[0]].artist.clone(), detail, tracks: ids, tree: None }
             })
             .collect();
         sort_named(groups, UNKNOWN_ARTIST)
@@ -431,7 +484,7 @@ impl Library {
                     detail.push_str(&format!(" · {y}"));
                 }
                 detail.push_str(&format!(" · {}", self.count_time(&ids)));
-                (label, Group { name: self.tracks[ids[0]].album.clone(), detail, tracks: ids })
+                (label, Group { name: self.tracks[ids[0]].album.clone(), detail, tracks: ids, tree: None })
             })
             .collect();
         groups.sort_by(|(la, a), (lb, b)| {
@@ -453,7 +506,7 @@ impl Library {
                 let artists = self.count_distinct(&ids, |t| t.artist.to_lowercase());
                 let detail = format!("{} · {}", plural(artists, "artist"), plural(ids.len(), "track"));
                 let name = if genre.is_empty() { UNKNOWN_GENRE.to_string() } else { genre.to_string() };
-                Group { name, detail, tracks: ids }
+                Group { name, detail, tracks: ids, tree: None }
             })
             .collect();
         sort_named(groups, UNKNOWN_GENRE)
@@ -469,7 +522,7 @@ impl Library {
                 let albums = self.count_distinct(&ids, |t| t.album.to_lowercase());
                 let detail = format!("{} · {}", plural(albums, "album"), plural(ids.len(), "track"));
                 let name = year.map_or_else(|| UNKNOWN_YEAR.to_string(), |y| y.to_string());
-                (year, Group { name, detail, tracks: ids })
+                (year, Group { name, detail, tracks: ids, tree: None })
             })
             .collect();
         groups.sort_by(|(a, _), (b, _)| a.is_none().cmp(&b.is_none()).then_with(|| b.cmp(a)));
@@ -1535,10 +1588,16 @@ mod tests {
         let lib = sample();
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
 
+        // folders: a tree, each holding everything under it (its own tracks first)
+        let tree = lib.groups(BrowseMode::Folders);
+        let rows: Vec<String> = tree.iter().map(|g| format!("{}{}", g.tree.as_ref().unwrap().guide, g.label())).collect();
+        assert_eq!(rows, ["m", "├─ Album", "│  ├─ CD1", "│  └─ CD2", "├─ Comp", "└─ Jpop"]);
+        assert_eq!(tree[2].name, "/m/Album/CD1");
         let folders = summary(&lib, BrowseMode::Folders);
-        assert_eq!(folders.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["m", "Album/CD1", "Album/CD2", "Comp", "Jpop"]);
-        assert_eq!(folders[4].1, "3 tracks · 3:00");
-        assert_eq!(folders[4].2, s(&["BETELGEUSE", "One Voice", "Spica"]));
+        assert_eq!(folders[5].1, "3 tracks · 3:00");
+        assert_eq!(folders[5].2, s(&["BETELGEUSE", "One Voice", "Spica"]));
+        assert_eq!(folders[1].2, s(&["A1", "B1"]));
+        assert_eq!(folders[0].2, s(&["Loose", "A1", "B1", "C1", "C2", "BETELGEUSE", "One Voice", "Spica"]));
 
         let artists = summary(&lib, BrowseMode::Artists);
         assert_eq!(names(&lib, BrowseMode::Artists), ["Band", "Rokudenashi", "X", "Y", "Yuuri", UNKNOWN_ARTIST]);
@@ -1586,6 +1645,20 @@ mod tests {
         let lib = Library::from_tracks(vec![], tracks);
         let details: Vec<String> = lib.groups(BrowseMode::Albums).into_iter().map(|g| g.detail).collect();
         assert_eq!(details, ["A · 1 track · 1:00", "B · 1 track · 1:00"]);
+    }
+
+    #[test]
+    fn folders_holding_one_folder_share_its_row() {
+        let tracks = vec![
+            track("/m/Rock/Band/Album/01.mp3", "One", "Band", "Album"),
+            track("/m/Rock/Band/Album/Disc 2/01.mp3", "Two", "Band", "Album"),
+            track("/m/Rock/Other/02.mp3", "Three", "Other", "Else"),
+        ];
+        let lib = Library::from_tracks(vec!["/m".into()], tracks);
+        let rows: Vec<String> =
+            lib.groups(BrowseMode::Folders).iter().map(|g| format!("{}{}", g.tree.as_ref().unwrap().guide, g.label())).collect();
+        // "m" holds only "Rock"; "Band" only "Album" (which has tracks of its own, so it stops there)
+        assert_eq!(rows, ["m/Rock", "├─ Band/Album", "│  └─ Disc 2", "└─ Other"]);
     }
 
     #[test]

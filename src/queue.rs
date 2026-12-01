@@ -7,13 +7,26 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 use rand::RngExt;
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
-use crate::library::TrackId;
+use crate::library::{BrowseMode, TrackId};
+use crate::playlist::Smart;
+
+/// What the queue was started from as a whole: a Library group or a playlist, which show the playing
+/// marker while it plays. None for anything else (a single track, the radio, a search …).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueSource {
+    Group { mode: BrowseMode, name: String },
+    /// A user playlist, by its file.
+    Playlist(PathBuf),
+    Smart(Smart),
+}
 
 /// How many previously played tracks `prev` can walk back through in shuffle mode.
 const HISTORY_LEN: usize = 500;
@@ -59,6 +72,9 @@ pub struct Queue {
     pub repeat: Repeat,
     /// Stop when the current track ends (cleared once it triggers).
     pub stop_after_current: bool,
+    /// Set by whoever fills the queue from a group or playlist; replacing the queue clears it.
+    #[serde(skip)]
+    pub source: Option<QueueSource>,
     /// Play order bookkeeping, opaque outside this module (crate-visible only so that
     /// `Queue { shuffle, ..Queue::default() }` compiles elsewhere). Not persisted.
     #[serde(skip)]
@@ -130,6 +146,7 @@ impl Queue {
     /// Replace the queue. `start` (index into `tracks`) becomes current; with shuffle on, it
     /// plays first and the rest is shuffled after it (everything is shuffled if `start` is None).
     pub fn set(&mut self, tracks: Vec<TrackId>, start: Option<usize>) {
+        self.source = None;
         self.tracks = tracks;
         self.current = start;
         self.order.history.clear();
@@ -313,6 +330,7 @@ impl Queue {
     }
 
     pub fn clear(&mut self) {
+        self.source = None;
         self.tracks.clear();
         self.current = None;
         self.order.history.clear();

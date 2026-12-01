@@ -537,7 +537,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Smart {
     Favorites,
     MostPlayed,

@@ -5,6 +5,7 @@
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::io::{BufRead, Cursor, Seek};
 use std::path::{Path, PathBuf};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -333,12 +334,21 @@ pub struct ArtCache {
     picker: Option<Picker>,
     /// The sizes last drawn with it, newest last: the Now Playing art and the player bar's.
     graphics: Vec<Graphic>,
-    /// Small covers of other tracks (Up next), by path (see `render_thumb`).
-    thumbs: HashMap<PathBuf, Thumb>,
-    thumb_loads: Option<(Sender<ThumbLoaded>, Receiver<ThumbLoaded>)>,
-    /// Counts thumbnail draws, to tell which ones were drawn longest ago.
-    thumb_clock: u64,
-    thumbs_loading: usize,
+    /// Small covers of tracks in lists (see `render_thumb`). In a cell: lists draw them while they
+    /// only read the app.
+    thumbs: RefCell<Thumbs>,
+}
+
+/// The thumbnail cache.
+#[derive(Default)]
+struct Thumbs {
+    /// By track path.
+    map: HashMap<PathBuf, Thumb>,
+    loads: Option<(Sender<ThumbLoaded>, Receiver<ThumbLoaded>)>,
+    /// Counts draws, to tell which thumbnails were drawn longest ago.
+    clock: u64,
+    /// Loads under way.
+    loading: usize,
 }
 
 /// A thumbnail's track and its cover, from the thread that loaded it.
@@ -422,9 +432,10 @@ impl ArtCache {
     /// True when something arrived: redraw.
     pub fn poll(&mut self) -> bool {
         let mut thumbs = false;
-        while let Some((path, cover)) = self.thumb_loads.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
-            self.thumbs_loading = self.thumbs_loading.saturating_sub(1);
-            if let Some(t) = self.thumbs.get_mut(&path) {
+        let th = self.thumbs.get_mut();
+        while let Some((path, cover)) = th.loads.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
+            th.loading = th.loading.saturating_sub(1);
+            if let Some(t) = th.map.get_mut(&path) {
                 (t.cover, t.graphic, thumbs) = (Some(cover), None, true);
             }
         }
@@ -523,23 +534,24 @@ impl ArtCache {
     /// `track`'s cover, small, for a list row: with a graphics protocol only (nothing in half
     /// blocks, where a few cells would be a smudge). It loads in the background the first time
     /// (blank until `poll` has it) and stays cached.
-    pub fn render_thumb(&mut self, track: &Track, area: Rect, buf: &mut Buffer, theme: &Theme) {
+    pub fn render_thumb(&self, track: &Track, area: Rect, buf: &mut Buffer, theme: &Theme) {
         let Some(picker) = &self.picker else { return };
         let area = area.intersection(buf.area);
         if area.width < 2 || area.height < 1 {
             return;
         }
-        self.thumb_clock += 1;
-        if !self.thumbs.contains_key(&track.path) {
-            if self.thumbs_loading >= MAX_THUMB_LOADS {
+        let th = &mut *self.thumbs.borrow_mut();
+        th.clock += 1;
+        if !th.map.contains_key(&track.path) {
+            if th.loading >= MAX_THUMB_LOADS {
                 return;
             }
-            self.thumbs_loading += 1;
-            if self.thumbs.len() >= MAX_THUMBS {
-                let oldest = self.thumbs.iter().min_by_key(|(_, t)| t.drawn).map(|(p, _)| p.clone());
-                oldest.map(|p| self.thumbs.remove(&p));
+            th.loading += 1;
+            if th.map.len() >= MAX_THUMBS {
+                let oldest = th.map.iter().min_by_key(|(_, t)| t.drawn).map(|(p, _)| p.clone());
+                oldest.map(|p| th.map.remove(&p));
             }
-            let (tx, _) = self.thumb_loads.get_or_insert_with(mpsc::channel);
+            let (tx, _) = th.loads.get_or_insert_with(mpsc::channel);
             let (tx, owned) = (tx.clone(), track.clone());
             let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
                 let cover = load_cover(&owned).map(|c| {
@@ -549,10 +561,10 @@ impl ArtCache {
                 let _ = tx.send((owned.path, cover));
             });
             let seed = format!("{}{}", track.album, track.artist);
-            self.thumbs.insert(track.path.clone(), Thumb { cover: None, seed, graphic: None, drawn: 0 });
+            th.map.insert(track.path.clone(), Thumb { cover: None, seed, graphic: None, drawn: 0 });
         }
-        let Some(thumb) = self.thumbs.get_mut(&track.path) else { return };
-        thumb.drawn = self.thumb_clock;
+        let Some(thumb) = th.map.get_mut(&track.path) else { return };
+        thumb.drawn = th.clock;
         let Some(cover) = &thumb.cover else { return };
         let key = graphic_key(picker, area, theme, cover.is_none());
         if thumb.graphic.as_ref().is_none_or(|g| g.key != key) {

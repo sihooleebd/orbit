@@ -16,7 +16,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Widget};
+use ratatui::widgets::Widget;
+use unicode_width::UnicodeWidthStr;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ pub enum VisMode {
     Wave,
     /// Stereo VU meters with peak hold.
     Vu,
-    /// A cassette whose reels turn while music plays.
+    /// A cassette whose tape winds from reel to reel as the track plays.
     Cassette,
 }
 
@@ -637,6 +638,10 @@ pub struct Visualizer<'a> {
     pub analyzer: &'a Analyzer,
     pub cfg: &'a VisualizerConfig,
     pub theme: &'a Theme,
+    /// How far into the track playback is, 0..=1 (the cassette's tape packs follow it).
+    pub progress: f32,
+    /// The playing track's title, for the cassette's label ("" when nothing plays).
+    pub label: &'a str,
     pub mode: VisMode,
 }
 
@@ -663,67 +668,113 @@ impl Visualizer<'_> {
         Style::new().fg(if self.cfg.gradient { self.theme.gradient_at(t) } else { self.theme.accent })
     }
 
-    /// orbit's tape deck: two reels joined by the tape over the capstan, in a shell when there's
-    /// room, down to a one-line "(╲)─▓▓─(│)".
+    /// orbit's tape deck, drawn in braille dots: one grid for every curve and line, so they meet in
+    /// any font. The two reels' tape packs follow the track (the left one winds onto the right one,
+    /// and the emptier reel spins faster, as on a real deck); the tape runs round the guide posts
+    /// and along the bottom past the head, where it carries the live waveform; the title is on the
+    /// label. Small areas get a one-line "(╲)─▓▓─(│)".
     fn cassette(&self, area: Rect, buf: &mut Buffer) {
-        const SPOKES: [[&str; 3]; 4] = [
-            ["       ", " ──o── ", "       "],
-            [" ╲     ", "   o   ", "     ╲ "],
-            ["   |   ", "   o   ", "   |   "],
-            ["     ╱ ", "   o   ", " ╱     "],
-        ];
         const TINY: [&str; 4] = ["─", "╲", "│", "╱"];
         let th = self.theme;
-        let outline = Style::new().fg(th.dim);
-        let spoke = Style::new().fg(th.accent).add_modifier(Modifier::BOLD);
-        let tape = Style::new().fg(th.accent2);
-        let phase = (self.analyzer.spin / 0.14) as usize;
-        let (left, right) = (&SPOKES[phase % 4], &SPOKES[(phase + 2) % 4]);
-        // a line of spans centered in `area` at row `y`, clipped to it
-        let put = |buf: &mut Buffer, y: u16, spans: Vec<Span<'static>>| {
-            let w = spans.iter().map(Span::width).sum::<usize>() as u16;
-            let x = area.x + area.width.saturating_sub(w) / 2;
-            buf.set_line(x, y, &Line::from(spans), area.right() - x);
-        };
-        if area.width < 37 || area.height < 5 {
-            let s = |i: usize| Span::styled(TINY[i % 4], spoke);
-            let o = |t: &'static str| Span::styled(t, outline);
-            put(buf, area.y + area.height / 2, vec![o("("), s(phase), o(")─"), Span::styled("▓▓", tape), o("─("), s(phase + 2), o(")")]);
+        let (shell, tape, hub) = (th.dim, th.accent2, th.accent);
+        if area.width < 24 || area.height < 5 {
+            let phase = (self.analyzer.spin / 0.14) as usize;
+            let s = |i: usize| Span::styled(TINY[i % 4], Style::new().fg(hub).add_modifier(Modifier::BOLD));
+            let o = |t: &'static str| Span::styled(t, Style::new().fg(shell));
+            let line = Line::from(vec![o("("), s(phase), o(")─"), Span::styled("▓▓", Style::new().fg(tape)), o("─("), s(phase + 2), o(")")]);
+            let x = area.x + area.width.saturating_sub(line.width() as u16) / 2;
+            buf.set_line(x, area.y + area.height / 2, &line, area.right() - x);
             return;
         }
-        let reel = |r: usize, s: &[&'static str; 3]| match r {
-            0 | 4 => vec![Span::styled("  ·─────·  ", outline)],
-            1 => vec![Span::styled(" ╱", outline), Span::styled(s[0], spoke), Span::styled("╲ ", outline)],
-            2 => vec![Span::styled(" ⎸", outline), Span::styled(s[1], spoke), Span::styled(" ⎸", outline)],
-            _ => vec![Span::styled(" ╲", outline), Span::styled(s[2], spoke), Span::styled("╱ ", outline)],
+        // the shell, in dots (a dot is about square): a cassette's 1.6:1, as big as fits
+        let (aw, ah) = (area.width as f32 * 2.0, area.height as f32 * 4.0);
+        let (sw, sh) = if aw >= ah * 1.6 { (ah * 1.6, ah) } else { (aw, aw / 1.6) };
+        let (sx, sy) = ((aw - sw) / 2.0, (ah - sh) / 2.0);
+        let dot = |buf: &mut Buffer, x: f32, y: f32, c: Color| {
+            if x >= 0.0 && y >= 0.0 && x < aw && y < ah {
+                set_dot(buf, area, x as usize, y as usize, c);
+            }
         };
-        let capstan = |r: usize| match r {
-            1 => vec![Span::styled("     ┌───┐     ", outline)],
-            2 => vec![
-                Span::styled("── ", tape),
-                Span::styled("◎", Style::new().fg(th.accent)),
-                Span::styled("─", tape),
-                Span::styled("┤", outline),
-                Span::styled("▓▒▓", tape),
-                Span::styled("├", outline),
-                Span::styled("─", tape),
-                Span::styled("◎", Style::new().fg(th.accent)),
-                Span::styled(" ──", tape),
-            ],
-            3 => vec![Span::styled("     └───┘     ", outline)],
-            _ => vec![Span::raw("               ")],
+        let line = |buf: &mut Buffer, (x0, y0): (f32, f32), (x1, y1): (f32, f32), c: Color| {
+            let n = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let t = i as f32 / n as f32;
+                dot(buf, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, c);
+            }
         };
-        let mut top = area.y + (area.height - 5) / 2;
-        if area.width >= 45 && area.height >= 9 {
-            let shell = Rect::new(area.x + (area.width - 45) / 2, area.y + (area.height - 9) / 2, 45, 9);
-            let title = Line::from(vec![Span::styled(" ◈ ", tape), Span::styled("ORBIT · C-90 ", spoke)]);
-            Block::bordered().border_type(BorderType::Rounded).border_style(outline).title(title).render(shell, buf);
-            let label = vec![Span::styled("TYPE I  ·  STEREO  ·  SIDE A", outline)];
-            put(buf, shell.y + 1, label);
-            top = shell.y + 3;
+        let circle = |buf: &mut Buffer, (cx, cy): (f32, f32), r: f32, every: usize, c: Color| {
+            let n = (TAU * r).ceil().max(8.0) as usize;
+            for i in (0..n).step_by(every.max(1)) {
+                let a = i as f32 / n as f32 * TAU;
+                dot(buf, cx + r * a.cos(), cy + r * a.sin(), c);
+            }
+        };
+        // shell: a rounded outline
+        let (x0, y0, x1, y1) = (sx, sy, sx + sw - 1.0, sy + sh - 1.0);
+        let k = 2.0;
+        line(buf, (x0 + k, y0), (x1 - k, y0), shell);
+        line(buf, (x0 + k, y1), (x1 - k, y1), shell);
+        line(buf, (x0, y0 + k), (x0, y1 - k), shell);
+        line(buf, (x1, y0 + k), (x1, y1 - k), shell);
+        for (cx, cy, dx, dy) in [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
+            dot(buf, cx + dx, cy + dy, shell);
         }
-        for r in 0..5 {
-            put(buf, top + r as u16, [reel(r, left), capstan(r), reel(r, right)].concat());
+        // reels: the tape pack (its area is the tape on it), the hub with six turning teeth, and a
+        // faint ring where a full pack would reach
+        let p = self.progress.clamp(0.0, 1.0);
+        let big = (sw * 0.17).min(sh * 0.3);
+        let small = big * 0.34;
+        let pack = |share: f32| (small * small + (big * big - small * small) * share).sqrt();
+        let cy = sy + sh * 0.55;
+        let reels = [((sx + sw * 0.27, cy), pack(1.0 - p)), ((sx + sw * 0.73, cy), pack(p))];
+        for &((cx, cy), r) in &reels {
+            circle(buf, (cx, cy), big, 1, shell);
+            let mut rr = small + 1.0;
+            while rr <= r {
+                circle(buf, (cx, cy), rr, 1, tape);
+                rr += 0.8;
+            }
+            circle(buf, (cx, cy), small, 1, hub);
+            // tape moves at one speed, so a reel turns by length / radius
+            let turn = self.analyzer.spin * big * 2.5 / r.max(small);
+            for t in 0..6 {
+                let a = turn + t as f32 * TAU / 6.0;
+                line(buf, (cx + small * 0.35 * a.cos(), cy + small * 0.35 * a.sin()), (cx + small * a.cos(), cy + small * a.sin()), hub);
+            }
+        }
+        // the tape: off each pack's lower outer side, round a guide post, along the bottom
+        let guide_y = y1 - sh * 0.18;
+        let guides = [(sx + sw * 0.1, guide_y), (sx + sw * 0.9, guide_y)];
+        for (i, &((cx, cy), r)) in reels.iter().enumerate() {
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let off = (cx + side * r * 0.7, cy + r * 0.7);
+            let post = guides[i];
+            circle(buf, post, 1.5, 1, shell);
+            line(buf, off, (post.0, post.1 + 1.5), tape);
+        }
+        // past the head: the waveform written on the tape
+        let (wave, _) = self.analyzer.wave();
+        let (gx0, gx1) = (guides[0].0, guides[1].0);
+        let amp = (sh * 0.045).max(1.0);
+        let run = (gx1 - gx0).max(1.0) as usize;
+        for i in 0..=run {
+            let x = gx0 + i as f32;
+            let v = if wave.is_empty() { 0.0 } else { wave[(i * (wave.len() - 1) / run.max(1)).min(wave.len() - 1)] };
+            let y = guide_y + 1.5 - v.clamp(-1.0, 1.0) * amp;
+            dot(buf, x, y, if v.abs() > 0.02 { hub } else { tape });
+        }
+        // the label, in text, across the top of the shell
+        let label_row = area.y + (sy / 4.0) as u16 + 1;
+        if area.height >= 8 && label_row < area.bottom() {
+            let width = ((sw / 2.0) as usize).saturating_sub(4);
+            let mut text = if self.label.is_empty() { "◈ orbit".to_string() } else { format!("◈ {}", self.label) };
+            if UnicodeWidthStr::width(text.as_str()) > width {
+                while UnicodeWidthStr::width(text.as_str()) + 1 > width && text.pop().is_some() {}
+                text.push('…');
+            }
+            let line = Line::from(Span::styled(text, Style::new().fg(th.fg).add_modifier(Modifier::BOLD)));
+            let x = area.x + area.width.saturating_sub(line.width() as u16) / 2;
+            buf.set_line(x, label_row, &line, area.right() - x);
         }
     }
 
@@ -1207,7 +1258,7 @@ mod tests {
     fn draw(a: &Analyzer, cfg: &VisualizerConfig, mode: VisMode, w: u16, h: u16) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         let theme = Theme::default();
-        term.draw(|f| f.render_widget(Visualizer { analyzer: a, cfg, theme: &theme, mode }, f.area())).unwrap();
+        term.draw(|f| f.render_widget(Visualizer { analyzer: a, cfg, theme: &theme, mode, progress: 0.3, label: "Lemon" }, f.area())).unwrap();
         term.backend().buffer().clone()
     }
 
@@ -1241,16 +1292,33 @@ mod tests {
     }
 
     #[test]
-    fn cassette_reels_turn_only_while_playing() {
+    fn cassette_winds_from_reel_to_reel() {
         let cfg = VisualizerConfig::default();
         let mut a = Analyzer::new();
-        let still = text(&draw(&a, &cfg, VisMode::Cassette, 60, 12));
-        assert!(still.contains("ORBIT · C-90") && still.contains("▓▒▓"), "{still}");
+        let at = |a: &Analyzer, progress: f32| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 60, 14));
+            Visualizer { analyzer: a, cfg: &cfg, theme: &Theme::default(), mode: VisMode::Cassette, progress, label: "Lemon" }.render(buf.area, &mut buf);
+            buf
+        };
+        // braille dots in the left / right half
+        let dots = |buf: &Buffer, right: bool| {
+            let w = buf.area.width as usize;
+            let cells = buf.content().iter().enumerate().filter(|(i, _)| (i % w >= w / 2) == right);
+            cells.filter_map(|(_, c)| c.symbol().chars().next()).map(|c| (c as u32).wrapping_sub(0x2800)).filter(|d| *d <= 0xff).map(u32::count_ones).sum::<u32>()
+        };
+        let early = at(&a, 0.05);
+        assert!(text(&early).contains("◈ Lemon"), "the title on the label:\n{}", text(&early));
+        assert!(dots(&early, false) > dots(&early, true), "the tape starts on the left reel");
+        let late = at(&a, 0.95);
+        assert!(dots(&late, true) > dots(&late, false), "and ends on the right one");
+
         run(&mut a, Some(&music()), &cfg, 8, 0.2);
-        let turned = text(&draw(&a, &cfg, VisMode::Cassette, 60, 12));
-        assert_ne!(still, turned, "the reels turn while playing");
+        let turned = text(&at(&a, 0.5));
+        assert_ne!(text(&at(&Analyzer::new(), 0.5)), turned, "the reels turn while playing");
         run(&mut a, None, &cfg, 8, 1.0);
-        assert_eq!(text(&draw(&a, &cfg, VisMode::Cassette, 60, 12)), turned, "and stop when it doesn't");
+        let stopped = text(&at(&a, 0.5));
+        run(&mut a, None, &cfg, 8, 1.0);
+        assert_eq!(text(&at(&a, 0.5)), stopped, "and stop when it doesn't");
     }
 
     #[test]
@@ -1261,14 +1329,14 @@ mod tests {
         let area = Rect::new(5, 3, 20, 6);
         for mode in VisMode::ALL {
             let mut buf = Buffer::empty(Rect::new(0, 0, 40, 12));
-            Visualizer { analyzer: &a, cfg: &cfg, theme: &Theme::default(), mode }.render(area, &mut buf);
+            Visualizer { analyzer: &a, cfg: &cfg, theme: &Theme::default(), mode, progress: 0.5, label: "" }.render(area, &mut buf);
             for y in 0..12 {
                 for x in 0..40 {
                     assert!(area.contains((x, y).into()) || buf[(x, y)].symbol() == " ", "{mode:?} drew at {x},{y}");
                 }
             }
             // an area hanging off the buffer is clipped, not a panic
-            Visualizer { analyzer: &a, cfg: &cfg, theme: &Theme::default(), mode }.render(Rect::new(30, 8, 30, 30), &mut buf);
+            Visualizer { analyzer: &a, cfg: &cfg, theme: &Theme::default(), mode, progress: 0.5, label: "" }.render(Rect::new(30, 8, 30, 30), &mut buf);
         }
     }
 

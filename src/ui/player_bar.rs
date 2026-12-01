@@ -1,5 +1,7 @@
 //! The player bar: play state, the track (scrolling when it doesn't fit), a mini spectrum,
-//! transport buttons, volume, and the progress bar (five styles) with A-B loop markers.
+//! transport buttons, volume, and the progress bar (five styles) with A-B loop markers. With room
+//! it has three rows (title / artist, album and year / a progress bar across the whole bar), else
+//! two (the track on one row, progress beside the volume), on tiny terminals one.
 
 use std::time::Duration;
 
@@ -11,21 +13,23 @@ use ratatui::widgets::Widget;
 
 use super::text::{fit_spans, marquee, spans_width, truncate_spans, width};
 use super::widgets::{self, put};
-use crate::app::{App, Hit, Overlay, Sleep, Tab};
+use crate::app::App;
+use crate::view::{Hit, Link, Overlay, Sleep, Tab};
 use crate::config::ProgressStyle;
 use crate::keymap::Action;
 use crate::library::fmt_duration;
 use crate::player::PlayState;
 
-/// Rows the bar takes: a bordered box with two lines when there's room, two bare lines on small
-/// terminals, one line on tiny ones.
+/// Rows the bar takes: a bordered box with three lines (two on shorter terminals) when there's
+/// room, else bare lines: three, two on small terminals, one on tiny ones.
 pub fn height(app: &App, area: Rect) -> u16 {
-    if widgets::borders(app).is_some() && area.height >= 20 {
-        4
-    } else if area.height >= 10 {
-        2
-    } else {
-        1
+    let bordered = widgets::borders(app).is_some();
+    match area.height {
+        24.. if bordered => 5,
+        20.. if bordered => 4,
+        16.. => 3,
+        10.. => 2,
+        _ => 1,
     }
 }
 
@@ -35,7 +39,7 @@ pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Optio
         return None;
     }
     let inner = if area.height >= 4 && widgets::borders(app).is_some() {
-        let block = widgets::titles_bottom(app, widgets::panel(app, false), Vec::new(), up_next(app), area.width);
+        let block = widgets::titles_bottom(app, widgets::panel(app, app.tab == Tab::NowPlaying), Vec::new(), up_next(app), area.width);
         let inner = block.inner(area);
         block.render(area, buf);
         inner
@@ -50,18 +54,22 @@ pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Optio
         one_line(buf, app, inner, hit);
         return None;
     }
-    // the cover left of the two lines: only at full resolution (in half blocks it'd be 4x4 pixels),
-    // and not next to the big one in Now Playing
+    let rows = inner.height.min(3);
+    // the cover, square, left of the lines: only at full resolution (in half blocks it'd be a few
+    // pixels), and not next to the big one in Now Playing
     let inner = if app.show_art && app.art.has_graphics() && app.now_playing().is_some() && app.tab != Tab::NowPlaying && inner.width >= 60 {
-        const ART_W: u16 = 4;
-        app.art.render(Rect { width: ART_W, height: 2, ..inner }, buf, &app.theme);
-        Rect { x: inner.x + ART_W + 2, width: inner.width - ART_W - 2, ..inner }
+        let art_w = rows * 2;
+        app.art.render(Rect { width: art_w, height: rows, ..inner }, buf, &app.theme);
+        Rect { x: inner.x + art_w + 2, width: inner.width - art_w - 2, ..inner }
     } else {
         inner
     };
     let app = &*app;
 
+    // three rows: the volume beside the details and the progress bar across everything below;
+    // two: the volume beside the progress bar
     let (top, bottom) = (inner.y, inner.y + 1);
+    let progress_y = inner.y + rows - 1;
     let w = inner.width;
     let buttons = buttons(app);
     let buttons_w = buttons.iter().map(|(s, _)| width(s)).sum::<usize>() as u16 + 2 * (buttons.len() as u16 - 1);
@@ -80,10 +88,22 @@ pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Optio
         left_end = vis.x.saturating_sub(3);
     }
     let left = Rect::new(inner.x, top, left_end.saturating_sub(inner.x), 1);
-    // without the buttons (under 40 columns) the title has its row to itself
-    let title_w = if w >= 40 { left.width } else { w };
-    widgets::line(buf, left.x, top, title_spans(app, title_w as usize), title_w);
-    progress_row(buf, app, Rect { y: bottom, ..left }, hit);
+    if rows == 3 {
+        widgets::line(buf, left.x, top, title_spans(app, left.width as usize, false), left.width);
+        widgets::line(buf, left.x, bottom, details_spans(app, left.width as usize), left.width);
+        if let Some(t) = app.now_playing() {
+            let x = left.x + (width(app.icons.play) + 1) as u16;
+            super::tracks::link(&mut hit.links, x, bottom, left.right(), &t.artist, Link::Artist(t.id));
+            let x = x + (width(&t.artist) + 3) as u16;
+            super::tracks::link(&mut hit.links, x, bottom, left.right(), &t.album, Link::Album(t.id));
+        }
+        progress_row(buf, app, Rect { y: progress_y, ..inner }, hit);
+    } else {
+        // without the buttons (under 40 columns) the title has its row to itself
+        let title_w = if w >= 40 { left.width } else { w };
+        widgets::line(buf, left.x, top, title_spans(app, title_w as usize, true), title_w);
+        progress_row(buf, app, Rect { y: progress_y, ..left }, hit);
+    }
 
     if w >= 40 {
         let mut x = inner.right().saturating_sub(buttons_w);
@@ -128,7 +148,7 @@ fn one_line(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
     let vw = (spans_width(&volume) as u16).min(area.width);
     let rest = area.width.saturating_sub(vw + 1);
     let title_w = (u32::from(rest) * 2 / 5) as u16;
-    widgets::line(buf, area.x, area.y, title_spans(app, title_w as usize), title_w);
+    widgets::line(buf, area.x, area.y, title_spans(app, title_w as usize, true), title_w);
     progress_row(buf, app, Rect::new(area.x + title_w + 1, area.y, rest.saturating_sub(title_w + 1), 1), hit);
     let vx = area.right() - vw;
     volume_hits(app, hit, Rect::new(vx, area.y, vw, 1), None);
@@ -142,8 +162,9 @@ fn buttons(app: &App) -> [(&'static str, Action); 4] {
     [(i.prev, Action::Prev), (pp, Action::TogglePause), (i.next, Action::Next), (i.queue, Action::QueuePeek)]
 }
 
-/// State icon, then "Title — Artist · Album" scrolling as a marquee when it doesn't fit.
-fn title_spans(app: &App, w: usize) -> Vec<Span<'static>> {
+/// State icon, then the title (♥ when a favorite) and with `details` " — Artist · Album", scrolling
+/// as a marquee when it doesn't fit.
+fn title_spans(app: &App, w: usize, details: bool) -> Vec<Span<'static>> {
     let th = &app.theme;
     let (icon, icon_style) = match app.play_state() {
         PlayState::Playing => (app.icons.play, widgets::accent(app)),
@@ -159,12 +180,14 @@ fn title_spans(app: &App, w: usize) -> Vec<Span<'static>> {
             if app.is_favorite(t.id) {
                 spans.push(Span::styled(format!(" {}", app.icons.favorite), Style::new().fg(th.accent2)));
             }
-            spans.extend([
-                Span::styled(" — ", dim),
-                Span::styled(t.artist.clone(), Style::new().fg(th.accent2)),
-                Span::styled(" · ", dim),
-                Span::styled(t.album.clone(), dim),
-            ]);
+            if details {
+                spans.extend([
+                    Span::styled(" — ", dim),
+                    Span::styled(t.artist.clone(), Style::new().fg(th.accent2)),
+                    Span::styled(" · ", dim),
+                    Span::styled(t.album.clone(), dim),
+                ]);
+            }
             marquee(spans, w.saturating_sub(head_w), app.position())
         }
         None => {
@@ -178,6 +201,19 @@ fn title_spans(app: &App, w: usize) -> Vec<Span<'static>> {
     let mut out = head;
     out.extend(body);
     truncate_spans(out, w)
+}
+
+/// The playing track's "Artist · Album · Year", lined up under the title (past the state icon).
+fn details_spans(app: &App, w: usize) -> Vec<Span<'static>> {
+    let Some(t) = app.now_playing() else { return Vec::new() };
+    let dim = widgets::dim(app);
+    let indent = width(app.icons.play) + 1;
+    let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(t.artist.clone(), Style::new().fg(app.theme.accent2))];
+    spans.push(Span::styled(format!(" · {}", t.album), dim));
+    if let Some(year) = t.year {
+        spans.push(Span::styled(format!(" · {year}"), dim));
+    }
+    truncate_spans(spans, w)
 }
 
 /// "next: Title — Artist" for the bottom border (or why nothing follows).

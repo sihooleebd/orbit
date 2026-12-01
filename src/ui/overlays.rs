@@ -11,7 +11,8 @@ use ratatui::widgets::{Block, Clear, Widget};
 use super::centered;
 use super::text::{fit, fit_spans, highlight, home_relative, slice_spans, spans_width, truncate, truncate_spans, truncate_start, width, wrap};
 use super::widgets::{self, Sel};
-use crate::app::{App, Hit, Input, ListHit, ListTarget, Overlay, SYNC_COUNTDOWN, SYNC_TAPS};
+use crate::app::{App, SYNC_COUNTDOWN, SYNC_TAPS};
+use crate::view::{Hit, Input, ListHit, ListTarget, Overlay};
 use crate::command::{COMMANDS, usage_for};
 use crate::keymap::Action;
 use crate::library::{TAG_FIELDS, fmt_duration, plural};
@@ -32,6 +33,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hit: &mut Hit) {
         Some(Overlay::Tags(_)) => tags(f, app, area, hit),
         Some(Overlay::SyncLyrics { .. }) => sync_lyrics(f.buffer_mut(), app, area, hit),
         Some(Overlay::UpNext { selected }) => queue_peek(f.buffer_mut(), app, area, selected, hit),
+        Some(Overlay::BindKey(action)) => bind_key(f.buffer_mut(), app, area, action, hit),
     }
 }
 
@@ -69,8 +71,39 @@ fn first_key(app: &App, a: Action) -> Option<String> {
     app.keymap.keys_for(a).into_iter().next()
 }
 
+/// Settings: waiting for the key to bind to `action`.
+fn bind_key(buf: &mut Buffer, app: &App, area: Rect, action: Action, hit: &mut Hit) {
+    let rect = centered(area, 52, 7);
+    let inner = frame_inner(app, rect);
+    let bottom = vec![Span::styled("esc cancel · backspace clear", widgets::dim(app))];
+    show(buf, frame(app, rect, vec![Span::raw("Bind a key")], Vec::new(), bottom), rect);
+    let w = inner.width;
+    let keys = app.keymap.keys_for(action);
+    let now = if keys.is_empty() { "no keys yet".to_string() } else { format!("now: {}", keys.join(", ")) };
+    let lines = [
+        Line::styled(truncate(action.description(), w as usize).into_owned(), Style::new().fg(app.theme.fg).add_modifier(Modifier::BOLD)),
+        Line::styled(truncate(&now, w as usize).into_owned(), widgets::dim(app)),
+        Line::from(""),
+        Line::styled("Press the key", widgets::accent(app)),
+    ];
+    for (k, l) in lines.iter().enumerate().take(inner.height as usize) {
+        let x = inner.x + w.saturating_sub(l.width() as u16) / 2;
+        buf.set_line(x, inner.y + k as u16, l, w);
+    }
+    hit.overlay = Some(rect);
+}
+
 fn help(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) {
-    let rect = centered(area, area.width.saturating_sub(4).min(108), area.height.saturating_sub(2));
+    // a page over the tab, not a screen of its own: the tab bar and the player bar stay in view and
+    // it keeps the same margin on every side (six columns, three rows: cells are twice as tall as
+    // wide), less where the tab is small
+    let body = hit.body;
+    let (mx, my) = if body.width >= 60 && body.height >= 18 { (6, 3) } else { (2, 1) };
+    let rect = if body.width >= 30 && body.height >= 10 {
+        Rect::new(body.x + mx, body.y + my, body.width - 2 * mx, body.height - 2 * my)
+    } else {
+        centered(area, area.width.saturating_sub(2), area.height.saturating_sub(2))
+    };
     let inner = frame_inner(app, rect);
     // without borders the scrollbar takes the last column
     let text_w = inner.width.saturating_sub(u16::from(widgets::borders(app).is_none()));
@@ -207,6 +240,8 @@ fn help_lines(app: &App, w: usize) -> Vec<Line<'static>> {
     lines.push(head("Mouse"));
     for (what, how) in [
         ("tabs, buttons", "click (the state icons in the tab bar too)"),
+        ("player bar", "click to open Now Playing, again to go back"),
+        ("artist, album", "click a name to open it in the Library"),
         ("progress bar", "click to seek"),
         ("volume", "click or scroll"),
         ("lists", "click to select, scroll to move"),
@@ -286,7 +321,7 @@ fn search(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
         let marker = app.is_current(t.id).then(|| Span::styled(app.icons.playing_marker, Style::new().fg(app.theme.playing)));
         widgets::draw_row(buf, app, row, marker, spans, Sel::of(selected == Some(i), true));
     });
-    hit.lists.push(ListHit { area: body, target: ListTarget::SearchResults, offset, len });
+    hit.lists.push(ListHit { area: body, target: ListTarget::SearchResults, offset, len, rows: 1 });
     if len == 0 && !input.text.trim().is_empty() {
         widgets::empty_state(buf, list, vec![Line::styled("No matches", dim)]);
     }
@@ -343,7 +378,7 @@ fn command(f: &mut Frame, app: &App, area: Rect, hit: &mut Hit) {
             spans.push(Span::styled(desc(c), dim));
             widgets::draw_row(buf, app, row, None, spans, Sel::of(*selected == Some(i), true));
         });
-        hit.lists.push(ListHit { area: body, target: ListTarget::Completions, offset, len: n });
+        hit.lists.push(ListHit { area: body, target: ListTarget::Completions, offset, len: n, rows: 1 });
         overlay = overlay.union(rect);
     }
     hit.overlay = Some(overlay);
@@ -388,7 +423,7 @@ fn pick_playlist(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) {
         };
         widgets::draw_row(buf, app, row, None, spans, sel);
     });
-    hit.lists.push(ListHit { area: body, target: ListTarget::PickPlaylist, offset, len });
+    hit.lists.push(ListHit { area: body, target: ListTarget::PickPlaylist, offset, len, rows: 1 });
     hit.overlay = Some(rect);
 }
 
@@ -491,7 +526,7 @@ fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit:
             let bar = hit.bar;
             let above = bar.y > area.y;
             let room = if above { bar.y.saturating_sub(area.y + 1) } else { area.bottom().saturating_sub(bar.bottom() + 1) };
-            let (w, h) = (area.width.saturating_sub(2).min(56), super::now_playing::up_next_height(app, 8).min(room));
+            let (w, h) = (area.width.saturating_sub(2).min(56), super::now_playing::up_next_height(app, 4).min(room));
             if w < 24 || h < 3 {
                 return;
             }
@@ -501,11 +536,7 @@ fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit:
     };
     Clear.render(rect, buf);
     buf.set_style(rect, Style::new().fg(app.theme.fg).bg(app.theme.bg));
-    for (cell, id) in super::now_playing::up_next(buf, app, rect, Some(selected)) {
-        if let Some(t) = app.lib.get(id).cloned() {
-            app.art.render_thumb(&t, cell, buf, &app.theme);
-        }
-    }
+    super::now_playing::up_next(buf, app, rect, Some(selected), &mut hit.links);
     hit.overlay = Some(rect);
 }
 

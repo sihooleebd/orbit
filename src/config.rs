@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::app::Tab;
+use crate::view::Tab;
 use crate::dsp::{EQ_FREQS, EQ_MAX_DB};
 use crate::keymap::Keymap;
 use crate::library::{BrowseMode, SortKey};
@@ -543,7 +543,7 @@ pub enum Align {
     Center,
 }
 
-/// Columns of track tables (library, queue, playlists, search).
+/// Columns of the compact layout's track tables (library, queue, playlists).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Column {
@@ -760,6 +760,7 @@ impl Default for IpcConfig {
 pub const DEFAULT_CONFIG: &str = r##"# orbit configuration
 #
 # Every option is optional: delete what you don't need and orbit uses the default shown here.
+# The Settings tab (4) changes these too, keeping this file's comments.
 # Unknown options and bad values are reported at startup. Reload with ctrl+r (reload-config),
 # :reload or `orbit ctl reload`. `orbit --print-config` prints this file and `orbit --init-config`
 # writes it to ~/.config/orbit/config.toml.
@@ -842,7 +843,7 @@ border = "rounded"
 fps = 30
 # Mouse: click tabs, rows, buttons and the progress bar; scroll lists, the volume and EQ sliders.
 mouse = true
-# Tab shown at startup: "library", "queue", "playlists", "now-playing" or "equalizer".
+# Tab shown at startup: "library", "queue", "playlists", "settings" or "now-playing".
 default_tab = "library"
 # How the library is grouped: "folders", "artists", "albums", "genres", "years" or "tracks" (flat).
 browse_mode = "folders"
@@ -852,8 +853,9 @@ browse_mode = "folders"
 sort = "default"
 # Sort descending.
 sort_desc = false
-# Columns of track tables, in order: "index", "track", "title", "artist", "album", "album-artist",
-# "genre", "year", "duration", "plays", "format", "bitrate", "favorite".
+# Track lists show cards (cover, title, artist, album). The compact layout shows tables instead, with
+# these columns in order: "index", "track", "title", "artist", "album", "album-artist", "genre",
+# "year", "duration", "plays", "format", "bitrate", "favorite".
 columns = ["index", "title", "artist", "album", "duration"]
 # Library column widths in percent: [browse, tracks] (should add up to 100).
 library_split = [26, 74]
@@ -872,7 +874,7 @@ show_lyrics = true
 mini_visualizer = true
 # Tab bar at the top.
 show_tab_bar = true
-# No borders or padding: more room for content.
+# No borders or padding, and tables instead of track cards: more on screen.
 compact = false
 # Tint the accent color with the album art's dominant color.
 dynamic_accent = false
@@ -918,6 +920,7 @@ fft_size = 4096
 stereo = true
 
 [lyrics]
+# Look for lyrics at all.
 enabled = true
 # Look for <track>.lrc / <track>.txt next to the audio file.
 sidecar = true
@@ -933,7 +936,7 @@ offset_ms = 0
 online = false
 
 [eq]
-# 10-band graphic equalizer; the Equalizer tab edits it live (live edits are kept with the session).
+# 10-band graphic equalizer; its page in Settings edits it live (live edits are kept with the session).
 enabled = false
 # Preset: flat, bass-boost, bass-cut, treble-boost, vocal, loudness, pop, rock, jazz, classical,
 # electronic, hip-hop, acoustic, night, or "custom" to use the bands below as written.
@@ -980,7 +983,7 @@ enabled = true
 #   General     quit help command-palette search reload-config redraw
 #   Navigation  up down left right page-up page-down top bottom select back focus-next focus-prev
 #               next-tab prev-tab tab-library tab-queue tab-playlists tab-now-playing
-#               tab-equalizer jump-to-current
+#               tab-equalizer tab-settings jump-to-current
 #   Playback    toggle-pause stop next prev seek-forward seek-backward seek-forward-large
 #               seek-backward-large volume-up volume-down mute speed-up speed-down speed-reset
 #               toggle-shuffle cycle-repeat toggle-stop-after ab-loop sleep-timer
@@ -1018,8 +1021,8 @@ enabled = true
 #                                     Sort track lists
 #   view <folders|artists|albums|genres|years|tracks>
 #                                     Library browse mode
-#   goto <library|queue|playlists|now|eq|1-5>
-#                                     Switch tab
+#   goto <library|queue|playlists|settings|now|eq|1-4>
+#                                     Switch tab (now: Now Playing, eq: the equalizer)
 #   add <path>...                     Add files or folders to the queue
 #   clear                             Clear the queue
 #   save <name>                       Save the queue as a playlist

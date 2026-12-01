@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::app::Tab;
+use crate::view::Tab;
 use crate::config::{LibraryConfig, did_you_mean, expand_tilde};
 use crate::dsp::{EQ_FREQS, EQ_MAX_DB, eq_preset_names};
 use crate::library::{BrowseMode, SortKey, is_audio};
@@ -87,6 +87,8 @@ pub enum Command {
     Sort(SortKey, Option<bool>),
     View(BrowseMode),
     Goto(Tab),
+    /// The equalizer page of Settings.
+    GotoEq,
     /// Enqueue files or folders.
     Add(Vec<String>),
     /// Clear the queue.
@@ -138,7 +140,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("vis [bars|mirror|blocks|wave|vu|cassette]", "Visualizer style (cycle without argument)"),
     ("sort <default|title|artist|album|duration|year|added|plays|path|random> [asc|desc]", "Sort track lists"),
     ("view <folders|artists|albums|genres|years|tracks>", "Library browse mode"),
-    ("goto <library|queue|playlists|now|eq|1-5>", "Switch tab"),
+    ("goto <library|queue|playlists|settings|now|eq|1-4>", "Switch tab (now: Now Playing, eq: the equalizer)"),
     ("add <path>...", "Add files or folders to the queue"),
     ("clear", "Clear the queue"),
     ("save <name>", "Save the queue as a playlist"),
@@ -196,8 +198,8 @@ pub const ALIASES: &[(&str, &str)] = &[
 
 /// `view` arguments, in `BrowseMode::ALL` order.
 const BROWSE_NAMES: [&str; 6] = ["folders", "artists", "albums", "genres", "years", "tracks"];
-/// `goto` arguments, in `Tab::ALL` order.
-const TAB_NAMES: [&str; 5] = ["library", "queue", "playlists", "now-playing", "equalizer"];
+/// `goto` arguments: the tab bar's, in `Tab::ALL` order, then Now Playing and the equalizer page.
+const TAB_NAMES: [&str; 6] = ["library", "queue", "playlists", "settings", "now-playing", "equalizer"];
 
 /// Parse one command line (leading ':' allowed). Errors are short user-facing messages.
 pub fn parse(input: &str) -> Result<Command, String> {
@@ -232,7 +234,8 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "vis" => vis(arg).map(Command::Vis),
         "sort" => sort(arg),
         "view" => browse_mode(arg).map(Command::View).ok_or_else(|| format!("view: expected {}", BROWSE_NAMES.join(", "))),
-        "goto" => tab(arg).map(Command::Goto).ok_or_else(|| "goto: expected library, queue, playlists, now or eq (or 1-5)".into()),
+        "goto" if matches!(arg, "eq" | "equalizer" | "equaliser") => Ok(Command::GotoEq),
+        "goto" => tab(arg).map(Command::Goto).ok_or_else(|| "goto: expected library, queue, playlists, settings, now or eq (or 1-4)".into()),
         "add" => {
             let paths: Vec<String> = tokenize(rest).iter().map(|p| expand_path(p)).collect();
             if paths.is_empty() { Err("add: expected one or more files or folders".into()) } else { Ok(Command::Add(paths)) }
@@ -613,8 +616,8 @@ fn tab(s: &str) -> Option<Tab> {
         "library" | "lib" | "1" => Tab::Library,
         "queue" | "2" => Tab::Queue,
         "playlists" | "playlist" | "pl" | "3" => Tab::Playlists,
-        "now" | "now-playing" | "nowplaying" | "np" | "playing" | "4" => Tab::NowPlaying,
-        "eq" | "equalizer" | "equaliser" | "5" => Tab::Equalizer,
+        "now" | "now-playing" | "nowplaying" | "np" | "playing" | "0" => Tab::NowPlaying,
+        "settings" | "set" | "prefs" | "options" | "4" => Tab::Settings,
         _ => return None,
     })
 }
@@ -910,7 +913,8 @@ mod tests {
             ("view artists", C::View(BrowseMode::Artists)),
             ("browse album", C::View(BrowseMode::Albums)),
             ("goto queue", C::Goto(Tab::Queue)),
-            ("tab 5", C::Goto(Tab::Equalizer)),
+            ("tab 4", C::Goto(Tab::Settings)),
+            ("tab eq", C::GotoEq),
             ("add a.mp3 \"b c.flac\"", C::Add(vec!["a.mp3".into(), "b c.flac".into()])),
             ("add ~/x", C::Add(vec![format!("{home}/x")])),
             ("clear", C::Clear),
@@ -1124,7 +1128,7 @@ mod tests {
             assert_eq!(ok(&format!("goto {}", i + 1)), Command::Goto(t));
         }
         assert_eq!(ok("goto now"), Command::Goto(Tab::NowPlaying));
-        assert_eq!(ok("goto eq"), Command::Goto(Tab::Equalizer));
+        assert_eq!(ok("goto eq"), Command::GotoEq);
         assert!(err("goto mars").contains("expected library"));
 
         for m in VisMode::ALL {
@@ -1208,7 +1212,7 @@ mod tests {
         assert_eq!(complete("sort pl"), ["sort plays"]);
         assert_eq!(complete("sort title "), ["sort title asc", "sort title desc"]);
         assert_eq!(complete("view a"), ["view artists", "view albums"]);
-        assert_eq!(complete("goto "), ["goto library", "goto queue", "goto playlists", "goto now-playing", "goto equalizer"]);
+        assert_eq!(complete("goto "), ["goto library", "goto queue", "goto playlists", "goto settings", "goto now-playing", "goto equalizer"]);
         assert_eq!(complete("tab n"), ["tab now-playing"]);
         assert_eq!(complete("sleep e"), ["sleep end"]);
         assert_eq!(complete("loop "), ["loop a", "loop b", "loop clear"]);

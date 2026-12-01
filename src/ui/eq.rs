@@ -1,4 +1,4 @@
-//! Equalizer tab: preamp + 10 band sliders on a ±12 dB scale with a response curve through the
+//! The equalizer (a page of the Settings tab): preamp + 10 band sliders on a ±12 dB scale with a response curve through the
 //! bands, the preset list with shape previews, and key hints. Everything dims while the EQ is off.
 
 use ratatui::buffer::Buffer;
@@ -9,20 +9,19 @@ use ratatui::widgets::Widget;
 
 use super::text::{fit, width};
 use super::widgets::{self, Sel, put};
-use crate::app::{App, Hit};
+use crate::app::App;
+use crate::view::Hit;
 use crate::config::EqSettings;
 use crate::dsp::{EQ_FREQS, EQ_MAX_DB, EQ_PRESETS, eq_response_db};
 
-pub fn draw(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
-    // the presets column is too narrow to hold the Up next popup: the whole tab makes room
-    let area = super::dock_peek(app, area, hit);
+pub fn draw(buf: &mut Buffer, app: &App, area: Rect, focused: bool, hit: &mut Hit) {
     if area.width >= 96 {
         let gap = u16::from(widgets::borders(app).is_none());
         let [main, side] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(gap).areas(area);
-        sliders(buf, app, main, hit);
+        sliders(buf, app, main, focused, hit);
         presets(buf, app, side);
     } else {
-        sliders(buf, app, area, hit);
+        sliders(buf, app, area, focused, hit);
     }
 }
 
@@ -51,7 +50,7 @@ fn fmt_db(v: f32, wide: bool) -> String {
     }
 }
 
-fn sliders(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
+fn sliders(buf: &mut Buffer, app: &App, rect: Rect, focused: bool, hit: &mut Hit) {
     let eq = &app.eq;
     let on = eq.enabled;
     let th = &app.theme;
@@ -59,7 +58,7 @@ fn sliders(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
     let state = if on { Span::styled("● on", Style::new().fg(th.ok)) } else { Span::styled("○ off", dim) };
     let preset_style = if on { widgets::accent(app) } else { dim };
     let right = vec![state, Span::styled(" · ", dim), Span::styled(eq.preset.clone(), preset_style)];
-    let block = widgets::titles(widgets::panel(app, true), vec![Span::raw(format!("{} Equalizer", app.icons.eq))], right, rect.width);
+    let block = widgets::titles(widgets::panel(app, focused), vec![Span::raw(format!("{} Equalizer", app.icons.eq))], right, rect.width);
     let inner = block.inner(rect);
     block.render(rect, buf);
     if inner.height < 5 || inner.width < 22 {

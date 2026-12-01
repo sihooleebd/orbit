@@ -18,9 +18,11 @@ mod playlist;
 mod queue;
 mod radio;
 mod search;
+mod settings;
 mod state;
 mod theme;
 mod ui;
+mod view;
 mod visualizer;
 
 use std::backtrace::Backtrace;
@@ -39,7 +41,8 @@ use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture
 use ratatui::crossterm::style::{Print, ResetColor, SetBackgroundColor, SetForegroundColor};
 use ratatui::crossterm::{cursor, execute, queue, terminal};
 
-use crate::app::{App, MsgKind};
+use crate::app::App;
+use crate::view::MsgKind;
 use crate::config::{Config, Paths};
 use crate::ipc::IpcServer;
 use crate::keymap::{Action, Keymap};

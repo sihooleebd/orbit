@@ -12,6 +12,7 @@ mod overlays;
 mod player_bar;
 mod playlists;
 mod queue;
+mod settings;
 mod text;
 mod tracks;
 mod widgets;
@@ -24,7 +25,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use crate::app::{App, Hit, MsgKind, Overlay, Sleep, Tab};
+use crate::app::App;
+use crate::view::{Hit, MsgKind, Overlay, Sleep, Tab};
 use crate::config::BarPosition;
 use crate::keymap::Action;
 use crate::library::fmt_duration;
@@ -62,13 +64,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             Tab::Queue => queue::draw(f, app, body, &mut hit),
             Tab::Playlists => playlists::draw(f, app, body, &mut hit),
             Tab::NowPlaying => vis = now_playing::draw(f, app, body, &mut hit),
-            Tab::Equalizer => eq::draw(f.buffer_mut(), app, body, &mut hit),
+            Tab::Settings => settings::draw(f.buffer_mut(), app, body, &mut hit),
         }
     }
     if !tabs.is_empty() {
         tab_bar(f.buffer_mut(), app, tabs, &mut hit);
     }
     hit.bar = bar;
+    hit.body = body;
     let mini = player_bar::draw(f.buffer_mut(), app, bar, &mut hit);
     if !status.is_empty() {
         status_line(f.buffer_mut(), app, status, &mut hit);
@@ -87,7 +90,7 @@ pub fn dock_peek(app: &App, column: Rect, hit: &mut Hit) -> Rect {
     if !matches!(app.overlay, Some(Overlay::UpNext { .. })) {
         return column;
     }
-    let h = now_playing::up_next_height(app, 8).min(column.height.saturating_sub(5));
+    let h = now_playing::up_next_height(app, 4).min(column.height.saturating_sub(5));
     if h < 3 {
         return column;
     }
@@ -113,7 +116,7 @@ fn tab_icon(app: &App, t: Tab) -> &'static str {
         Tab::Queue => app.icons.queue,
         Tab::Playlists => app.icons.playlist,
         Tab::NowPlaying => app.icons.track,
-        Tab::Equalizer => app.icons.eq,
+        Tab::Settings => app.icons.settings,
     }
 }
 
@@ -268,14 +271,20 @@ fn hint_items(app: &App) -> Vec<(&'static [Action], &'static str)> {
             (&[Action::RenamePlaylist], "rename"),
             (&[Action::Remove], "remove"),
         ],
-        Tab::NowPlaying => &[(&[Action::CycleVisualizer], "visualizer"), (&[Action::ToggleLyrics], "lyrics"), (&[Action::ToggleArt], "art")],
-        Tab::Equalizer => &[
+        Tab::NowPlaying => &[
+            (&[Action::CycleVisualizer], "visualizer"),
+            (&[Action::ToggleLyrics], "lyrics"),
+            (&[Action::ToggleArt], "art"),
+            (&[Action::Back], "close"),
+        ],
+        Tab::Settings if app.on_eq() => &[
             (&[Action::Left, Action::Right], "band"),
             (&[Action::Up, Action::Down], "gain"),
             (&[Action::EqToggle], "on/off"),
             (&[Action::EqPrevPreset, Action::EqNextPreset], "preset"),
             (&[Action::EqReset], "flatten"),
         ],
+        Tab::Settings => &[(&[Action::Select], "change"), (&[Action::Left, Action::Right], "adjust"), (&[Action::Remove], "default")],
     };
     let mut v: Vec<_> = global.into_iter().chain(tab.iter().copied()).collect();
     if app.tab == Tab::NowPlaying && app.now_playing().is_some() {
@@ -355,7 +364,7 @@ mod tests {
     use ratatui::widgets::ListState;
 
     use super::*;
-    use crate::app::{ConfirmAction, Input, ListTarget, Overlay, PromptPurpose, TagForm};
+    use crate::view::{ConfirmAction, Input, ListTarget, Overlay, PromptPurpose, TagForm};
     use crate::config::{BorderStyle, Column, Config, Paths, ProgressStyle};
     use crate::library::{Library, Track};
     use crate::lyrics::{LyricLine, Lyrics};
@@ -629,6 +638,7 @@ mod tests {
     #[test]
     fn cjk_rows_line_up() {
         let mut app = app(0);
+        app.compact = true; // the table layout
         app.cfg.ui.columns = vec![Column::Index, Column::Title, Column::Artist, Column::Album, Column::Duration];
         let term = render(&mut app, 120, 40);
         let body = app.hit.lists.iter().find(|l| l.target == ListTarget::LibTracks).expect("tracks list").area;
@@ -649,18 +659,84 @@ mod tests {
     }
 
     #[test]
+    fn track_cards_line_up() {
+        let mut app = app(0);
+        let term = render(&mut app, 120, 40);
+        let hit = *app.hit.lists.iter().find(|l| l.target == ListTarget::LibTracks).expect("tracks list");
+        assert_eq!(hit.rows, 3);
+        let (mut text_x, mut time_end) = (Vec::new(), Vec::new());
+        let ids = app.library_view.tracks.clone();
+        for (k, y) in (hit.area.top()..hit.area.bottom().saturating_sub(2)).step_by(3).enumerate().take(ids.len()) {
+            let t = app.lib.get(ids[k]).unwrap();
+            let head = |s: &str| s.chars().take(4).collect::<String>();
+            let at = |y, s: &str| find_x(&term, y, &head(s)).unwrap_or_else(|| panic!("{s:?} missing on row {y}:\n{}", screen(&term)));
+            text_x.extend([at(y, &t.title), at(y + 1, &t.artist), at(y + 2, &t.album)]);
+            let length = fmt_duration(t.duration);
+            time_end.push(find_x(&term, y + 1, &length).expect("length on the middle row") + length.len() as u16);
+        }
+        assert!(text_x.len() >= 27);
+        assert!(text_x.windows(2).all(|w| w[0] == w[1]), "title, artist and album start in one column: {text_x:?}");
+        assert!(time_end.windows(2).all(|w| w[0] == w[1]), "lengths right-aligned in their column: {time_end:?}");
+        assert!(time_end[0] < text_x[0], "the length column comes before the text");
+        // a click on a card's second row is that card
+        use ratatui::crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let (column, row) = (hit.area.x + 10, hit.area.y + 3 + 1);
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            app.handle_event(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+        }
+        assert_eq!(app.library_view.track_state.selected(), Some(1));
+    }
+
+    #[test]
+    fn short_panes_get_smaller_cards() {
+        assert_eq!([12, 9, 8, 4, 3, 1].map(super::tracks::card_rows), [3, 3, 2, 2, 1, 1]);
+        let mut app = app(0);
+        for (height, rows) in [(12, 2), (8, 1)] {
+            let term = render(&mut app, 100, height);
+            let hit = *app.hit.lists.iter().find(|l| l.target == ListTarget::LibTracks).expect("tracks list");
+            assert_eq!(hit.rows, rows, "{height} rows tall");
+            assert!(hit.len > 0 && hit.area.height >= rows);
+            let t = app.lib.get(app.library_view.tracks[0]).unwrap();
+            let first = row(&term, hit.area.y).0;
+            assert!(first.contains(&t.title), "the first track shows at {height} rows:\n{}", screen(&term));
+            match rows {
+                2 => assert!(row(&term, hit.area.y + 1).0.contains(&format!("{} · {}", t.artist, t.album)), "artist · album on the second row"),
+                _ => assert!(first.contains(&format!("{} — {}", t.title, t.artist)), "title — artist on one row"),
+            }
+        }
+    }
+
+    #[test]
+    fn card_covers_follow_the_art_toggle() {
+        let mut app = app(0);
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        app.art.use_graphics(picker);
+        let title_x = |app: &mut App| {
+            let term = render(app, 100, 30);
+            let hit = *app.hit.lists.iter().find(|l| l.target == ListTarget::LibTracks).expect("tracks list");
+            let title: String = app.lib.get(app.library_view.tracks[0]).unwrap().title.chars().take(3).collect();
+            find_x(&term, hit.area.y, &title).expect("title")
+        };
+        app.show_art = true;
+        let with = title_x(&mut app);
+        app.show_art = false;
+        assert_eq!(title_x(&mut app) + 7, with, "the cover and its gap go with the art");
+    }
+
+    #[test]
     fn key_elements_and_hit_regions() {
         let mut app = app(100);
         play(&mut app, 0);
         let term = render(&mut app, 120, 40);
         let s = screen(&term);
         for needle in
-            ["◈ ORBIT", "Library", "Queue", "Playlists", "Now Playing", "Equalizer", "Browse", "Title", "Artist", "夜に駆ける", "help"]
+            ["◈ ORBIT", "Library", "Queue", "Playlists", "Settings", "Browse", "Title", "Artist", "夜に駆ける", "help"]
         {
             assert!(s.contains(needle), "missing {needle:?}:\n{s}");
         }
         let hit = &app.hit;
-        assert_eq!(hit.tabs.len(), 5);
+        assert_eq!(hit.tabs.len(), 4);
         assert!(hit.tabs.windows(2).all(|w| w[0].0.right() <= w[1].0.x));
         let progress = hit.progress.expect("progress");
         assert!(progress.width > 20 && progress.height == 1);
@@ -684,7 +760,8 @@ mod tests {
             assert!(s.contains(app.icons.playing_marker));
         }
 
-        app.tab = Tab::Equalizer;
+        app.tab = Tab::Settings;
+        app.settings_view.pages.select(crate::settings::pages().iter().position(|p| *p == crate::settings::PageId::Equalizer));
         render(&mut app, 120, 40);
         let sliders = &app.hit.eq_sliders;
         assert_eq!(sliders.iter().map(|(_, i)| *i).collect::<Vec<_>>(), (0..11).collect::<Vec<_>>());
@@ -730,7 +807,7 @@ mod tests {
         app.tab = Tab::Queue;
         let cover_cell = |app: &App, term: &Terminal<TestBackend>| {
             let body = app.hit.lists.iter().find(|l| l.target == ListTarget::Queue).expect("queue").area;
-            term.backend().buffer()[(body.x + 2, body.y)].symbol().to_string()
+            term.backend().buffer()[(body.x + 3, body.y)].symbol().to_string()
         };
         let term = render(&mut app, 100, 24);
         assert!(!cover_cell(&app, &term).contains('\u{10EEEE}'), "half blocks: no cover column");
@@ -744,6 +821,27 @@ mod tests {
         }
         let term = render(&mut app, 100, 24);
         assert!(cover_cell(&app, &term).contains('\u{10EEEE}'), "a kitty image placeholder");
+    }
+
+    #[test]
+    fn player_bar_takes_three_rows_with_room() {
+        let mut app = app(0);
+        let dir = crate::lyrics::tests::TempDir::new("ui-bar-rows");
+        app.lib.tracks[2].path = dir.file("x.wav", crate::lyrics::tests::wav());
+        let (engine, _output) = crate::player::Engine::new_detached();
+        app.engine = Some(engine);
+        let t = app.lib.tracks[2].clone();
+        app.engine.as_mut().unwrap().load(&t, Duration::ZERO, false).expect("load");
+        let term = render(&mut app, 100, 28);
+        let (bar, progress) = (app.hit.bar, app.hit.progress.expect("progress"));
+        assert_eq!(bar.height, 5);
+        assert!(row(&term, bar.y + 1).0.contains(&t.title) && row(&term, bar.y + 2).0.contains(&t.artist), "title, then details");
+        assert_eq!(progress.y, bar.y + 3, "progress on the third row");
+        assert!(progress.width > 80, "across the whole bar: {progress:?}");
+        // shorter terminals keep two rows: the track on one, progress beside the volume
+        render(&mut app, 100, 22);
+        assert_eq!(app.hit.bar.height, 4);
+        assert!(app.hit.progress.expect("progress").width < progress.width);
     }
 
     #[test]
@@ -844,4 +942,57 @@ mod tests {
         app.tab = Tab::NowPlaying;
         assert!(screen(&render(&mut app, 120, 40)).contains("Nothing playing"));
     }
+
+    #[test]
+    fn settings_tab_draws_every_page() {
+        let mut app = app(10);
+        app.tab = Tab::Settings;
+        for (w, h) in [(120, 40), (70, 20), (50, 14), (30, 8), (12, 4)] {
+            for p in 0..crate::settings::pages().len() {
+                app.settings_view.pages.select(Some(p));
+                app.settings_view.items.select(Some(0));
+                for pane in [crate::view::SetPane::Pages, crate::view::SetPane::Items] {
+                    app.settings_view.pane = pane;
+                    render(&mut app, w, h);
+                }
+            }
+        }
+        let look = crate::settings::pages().iter().position(|p| crate::settings::page_name(*p) == "Look").unwrap();
+        app.settings_view.pages.select(Some(look));
+        app.settings_view.items.select(Some(0));
+        app.settings_view.pane = crate::view::SetPane::Items;
+        let s = screen(&render(&mut app, 120, 40));
+        for needle in ["Settings", "Sound", "Playback keys", "Colors", "Theme", "‹ ", "Compact layout", "○ off", "30 fps", "The colors."] {
+            assert!(s.contains(needle), "missing {needle:?}:\n{s}");
+        }
+    }
+
+
+    #[test]
+    fn only_the_playlist_playing_as_a_whole_is_marked() {
+        let mut app = app(0);
+        let dir = crate::lyrics::tests::TempDir::new("ui-playlist-marker");
+        app.lib.tracks[2].path = dir.file("x.wav", crate::lyrics::tests::wav());
+        let (engine, _output) = crate::player::Engine::new_detached();
+        app.engine = Some(engine);
+        let t = app.lib.tracks[2].clone();
+        app.engine.as_mut().unwrap().load(&t, Duration::ZERO, true).expect("load");
+        let both = vec![app.lib.tracks[0].path.clone(), t.path.clone()];
+        for (name, file) in [("Mix one", "a.m3u8"), ("Mix two", "b.m3u8")] {
+            let path = PathBuf::from("/nonexistent").join(file);
+            app.playlists.lists.push(Playlist { name: name.into(), path, tracks: both.clone(), external: false });
+        }
+        app.tab = Tab::Playlists;
+        let marked = |app: &mut App, name: &str| {
+            let term = render(app, 120, 40);
+            let y = (0..40).find(|y| row(&term, *y).0.contains(name)).expect(name);
+            row(&term, y).0.contains(app.icons.playing_marker)
+        };
+        // the track is in both, but played on its own neither is playing
+        assert!(!marked(&mut app, "Mix one") && !marked(&mut app, "Mix two"));
+        // played as a whole, only that one
+        app.queue.source = Some(crate::queue::QueueSource::Playlist(PathBuf::from("/nonexistent/b.m3u8")));
+        assert!(!marked(&mut app, "Mix one") && marked(&mut app, "Mix two"));
+    }
+
 }

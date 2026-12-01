@@ -52,8 +52,9 @@ actions! {
     TabLibrary => "tab-library", "Navigation", "Go to Library";
     TabQueue => "tab-queue", "Navigation", "Go to Queue";
     TabPlaylists => "tab-playlists", "Navigation", "Go to Playlists";
-    TabNowPlaying => "tab-now-playing", "Navigation", "Go to Now Playing";
-    TabEqualizer => "tab-equalizer", "Navigation", "Go to Equalizer";
+    TabNowPlaying => "tab-now-playing", "Navigation", "Show / hide Now Playing (or click the player bar)";
+    TabEqualizer => "tab-equalizer", "Navigation", "Go to the equalizer (in Settings)";
+    TabSettings => "tab-settings", "Navigation", "Go to Settings";
     JumpToCurrent => "jump-to-current", "Navigation", "Select the playing track";
 
     TogglePause => "toggle-pause", "Playback", "Play / pause";
@@ -108,7 +109,7 @@ actions! {
     SyncLyrics => "sync-lyrics", "View", "Fix the lyrics' timing by tapping space as lines start";
     CycleTheme => "cycle-theme", "View", "Next color theme";
     ToggleTimeDisplay => "toggle-time-display", "View", "Elapsed / remaining time";
-    ToggleCompact => "toggle-compact", "View", "Compact layout";
+    ToggleCompact => "toggle-compact", "View", "Compact layout: no borders, tables instead of track cards";
     ToggleMiniVisualizer => "toggle-mini-visualizer", "View", "Mini visualizer in the player bar";
 
     EqToggle => "eq-toggle", "Equalizer", "Equalizer on / off";
@@ -152,8 +153,8 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("1", "tab-library"),
     ("2", "tab-queue"),
     ("3", "tab-playlists"),
-    ("4", "tab-now-playing"),
-    ("5", "tab-equalizer"),
+    ("4", "tab-settings"),
+    ("0", "tab-now-playing"),
     ("o", "jump-to-current"),
     ("space", "toggle-pause"),
     ("S", "stop"),
@@ -428,10 +429,18 @@ impl Keymap {
         self.map.get(&Key::from_event(e))
     }
 
+    pub fn binding(&self, k: &Key) -> Option<&Binding> {
+        self.map.get(k)
+    }
+
+    /// Every key bound to `a`.
+    pub fn bound(&self, a: Action) -> Vec<Key> {
+        self.map.iter().filter(|(_, b)| **b == Binding::Action(a)).map(|(k, _)| *k).collect()
+    }
+
     /// Display strings of every key bound to `a`, shortest first.
     pub fn keys_for(&self, a: Action) -> Vec<String> {
-        let mut keys: Vec<String> =
-            self.map.iter().filter(|(_, b)| **b == Binding::Action(a)).map(|(k, _)| k.display()).collect();
+        let mut keys: Vec<String> = self.bound(a).iter().map(Key::display).collect();
         keys.sort_by_key(|k| (k.chars().count(), k.clone()));
         keys
     }
