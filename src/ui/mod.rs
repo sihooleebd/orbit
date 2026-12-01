@@ -222,44 +222,32 @@ fn spinner() -> &'static str {
     FRAMES[(ms / 80 % 10) as usize]
 }
 
-/// Key hints for the status line: the global entry points, then what the current tab offers.
-fn hint_items(tab: Tab) -> Vec<(&'static [Action], &'static str)> {
-    let global: [(&[Action], &str); 3] = [(&[Action::Help], "help"), (&[Action::Search], "search"), (&[Action::CommandPalette], "command")];
-    let tab: &[(&[Action], &str)] = match tab {
+/// Key hints for the status line: help (which lists everything) and search, then the few things the
+/// tab is for. In Now Playing the lyrics hint follows the lyrics: find them when there are none,
+/// sync them when they're timed.
+fn hint_items(app: &App) -> Vec<(&'static [Action], &'static str)> {
+    let global: [(&[Action], &str); 2] = [(&[Action::Help], "help"), (&[Action::Search], "search")];
+    let tab: &[(&[Action], &str)] = match app.tab {
         Tab::Library => &[
             (&[Action::Select], "play"),
             (&[Action::Enqueue], "enqueue"),
             (&[Action::PlayNext], "play next"),
             (&[Action::AddToPlaylist], "add to playlist"),
-            (&[Action::ToggleFavorite], "favorite"),
             (&[Action::EditTags], "tags"),
-            (&[Action::CycleBrowseMode], "browse"),
-            (&[Action::CycleSort], "sort"),
         ],
         Tab::Queue => &[
             (&[Action::Select], "play"),
             (&[Action::Remove], "remove"),
             (&[Action::MoveUp, Action::MoveDown], "move"),
-            (&[Action::ShuffleQueue], "shuffle"),
             (&[Action::SaveQueue], "save"),
-            (&[Action::ClearQueue], "clear"),
         ],
         Tab::Playlists => &[
             (&[Action::Select], "play"),
             (&[Action::NewPlaylist], "new"),
             (&[Action::RenamePlaylist], "rename"),
             (&[Action::Remove], "remove"),
-            (&[Action::MoveUp, Action::MoveDown], "move"),
         ],
-        Tab::NowPlaying => &[
-            (&[Action::CycleVisualizer], "visualizer"),
-            (&[Action::ToggleLyrics], "lyrics"),
-            (&[Action::ToggleArt], "art"),
-            (&[Action::FetchLyrics], "find lyrics"),
-            (&[Action::SyncLyrics], "sync lyrics"),
-            (&[Action::LyricsOffsetDown, Action::LyricsOffsetUp], "lyrics offset"),
-            (&[Action::ToggleFavorite], "favorite"),
-        ],
+        Tab::NowPlaying => &[(&[Action::CycleVisualizer], "visualizer"), (&[Action::ToggleLyrics], "lyrics"), (&[Action::ToggleArt], "art")],
         Tab::Equalizer => &[
             (&[Action::Left, Action::Right], "band"),
             (&[Action::Up, Action::Down], "gain"),
@@ -268,7 +256,15 @@ fn hint_items(tab: Tab) -> Vec<(&'static [Action], &'static str)> {
             (&[Action::EqReset], "flatten"),
         ],
     };
-    global.into_iter().chain(tab.iter().copied()).collect()
+    let mut v: Vec<_> = global.into_iter().chain(tab.iter().copied()).collect();
+    if app.tab == Tab::NowPlaying && app.now_playing().is_some() {
+        match &app.lyrics {
+            None => v.push((&[Action::FetchLyrics], "find lyrics")),
+            Some(l) if l.synced => v.push((&[Action::SyncLyrics], "sync lyrics")),
+            Some(_) => {}
+        }
+    }
+    v
 }
 
 /// The transient message (colored by kind), else scan progress, else key hints; on the right the
@@ -311,7 +307,7 @@ fn status_line(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
         v
     } else {
         let mut v = vec![Span::raw(" ")];
-        v.extend(widgets::hints(app, &hint_items(app.tab), left_w.saturating_sub(1)));
+        v.extend(widgets::hints(app, &hint_items(app), left_w.saturating_sub(1)));
         v
     };
     widgets::line(buf, area.x, area.y, truncate_spans(left, left_w), left_w as u16);

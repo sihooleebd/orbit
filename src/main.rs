@@ -9,6 +9,7 @@ mod dsp;
 mod ipc;
 mod keymap;
 mod library;
+mod lang;
 mod lyrics;
 mod media;
 mod notify;

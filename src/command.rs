@@ -100,8 +100,9 @@ pub enum Command {
     PlaylistRename(String, String),
     Search(String),
     Rescan,
-    /// Replace the queue with the playing track and what sounds most like it.
-    Radio,
+    /// Replace the queue with the playing track and what sounds most like it; with a language
+    /// rule, which is remembered for later radios.
+    Radio(Option<crate::radio::RadioLanguage>),
     /// Download a URL with yt-dlp: (url, folder in the first music folder).
     Download(String, Option<String>),
     /// milliseconds; Set / Up / Down / Reset
@@ -147,7 +148,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("playlist rename <old> <new>", "Rename a playlist"),
     ("search <text>", "Open search with text"),
     ("rescan", "Rescan the library"),
-    ("radio", "Play the playing track, then what sounds most like it"),
+    ("radio [sameLang|diffLang|anyLang]", "Play the playing track, then what sounds most like it (in its language, in others, or any)"),
     ("download <url> [folder]", "Download audio with yt-dlp into a music folder (default Downloads)"),
     ("lyrics offset <ms|+ms|-ms|reset>", "Shift lyric timing for this track"),
     ("fav [on|off]", "Favorite the playing track"),
@@ -242,7 +243,10 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "playlist" => playlist(rest),
         "search" => Ok(Command::Search(text(rest).unwrap_or_default())),
         "rescan" => bare(&name, rest, Command::Rescan),
-        "radio" => bare(&name, rest, Command::Radio),
+        "radio" => match arg.trim() {
+            "" => Ok(Command::Radio(None)),
+            a => crate::radio::RadioLanguage::parse(a).map(|l| Command::Radio(Some(l))).ok_or_else(|| "radio: expected sameLang, diffLang or anyLang".to_string()),
+        },
         "download" => match split_word(rest) {
             ("", _) => Err("download: expected a URL".into()),
             (url, folder) => Ok(Command::Download(url.to_string(), text(folder))),
@@ -787,6 +791,7 @@ fn arg_values(cmd: &str, args: &[&str]) -> Vec<String> {
         ("eq", []) => [list(&["on", "off", "toggle", "reset"]), list(&eq_preset_names()), list(&["preset", "band", "preamp"])].concat(),
         ("eq", ["preset"]) => list(&eq_preset_names()),
         ("eq", ["band"]) => (1..=10).map(|n| n.to_string()).collect(),
+        ("radio", []) => list(&["sameLang", "diffLang", "anyLang"]),
         ("lyrics", []) => list(&["offset"]),
         ("lyrics", ["offset"]) => list(&["reset", "+250", "-250"]),
         ("playlist", []) => list(&["new", "delete", "rename"]),
@@ -926,8 +931,11 @@ mod tests {
             ("find \"exact phrase\"", C::Search("exact phrase".into())),
             ("rescan", C::Rescan),
             ("scan", C::Rescan),
-            ("radio", C::Radio),
-            ("similar", C::Radio),
+            ("radio", C::Radio(None)),
+            ("similar", C::Radio(None)),
+            ("radio sameLang", C::Radio(Some(crate::radio::RadioLanguage::Same))),
+            ("radio difflang", C::Radio(Some(crate::radio::RadioLanguage::Other))),
+            ("radio anyLang", C::Radio(Some(crate::radio::RadioLanguage::Any))),
             ("download https://x.test/a", C::Download("https://x.test/a".into(), None)),
             ("dl https://x.test/A My Mix", C::Download("https://x.test/A".into(), Some("My Mix".into()))),
             ("vis tape", C::Vis(Some(VisMode::Cassette))),

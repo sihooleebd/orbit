@@ -20,6 +20,40 @@ const SKIP_SECS: f32 = 10.0;
 /// At most this much of the body is analysed.
 const WINDOW_SECS: f32 = 45.0;
 
+/// Which languages a radio plays, next to its seeds' (see `lang.rs`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RadioLanguage {
+    #[default]
+    Any,
+    /// Only tracks in a seed's language.
+    Same,
+    /// Only tracks in other languages.
+    Other,
+}
+
+impl RadioLanguage {
+    pub fn parse(s: &str) -> Option<RadioLanguage> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "anylang" => Some(RadioLanguage::Any),
+            "samelang" => Some(RadioLanguage::Same),
+            "difflang" => Some(RadioLanguage::Other),
+            _ => None,
+        }
+    }
+
+    /// Whether a track in `lang` fits a radio from seeds in `seed_langs` (unknown languages only
+    /// fit `Any`: they can't be told the same or different).
+    pub fn allows(self, seed_langs: &[&str], lang: Option<&str>) -> bool {
+        match (self, lang) {
+            (RadioLanguage::Any, _) => true,
+            (_, None) => false,
+            (RadioLanguage::Same, Some(l)) => seed_langs.contains(&l),
+            (RadioLanguage::Other, Some(l)) => !seed_langs.contains(&l),
+        }
+    }
+}
+
 /// [mfcc means (13), mfcc stds (13), centroid mean, zcr mean].
 pub const FEATURE_DIM: usize = N_MFCC * 2 + 2;
 

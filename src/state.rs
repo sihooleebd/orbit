@@ -13,6 +13,7 @@ use crate::app::Tab;
 use crate::config::EqSettings;
 use crate::library::BrowseMode;
 use crate::queue::Repeat;
+use crate::radio::RadioLanguage;
 use crate::visualizer::VisMode;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -56,6 +57,8 @@ pub struct Session {
     pub show_lyrics: Option<bool>,
     pub mini_visualizer: Option<bool>,
     pub time_remaining: Option<bool>,
+    /// The last `radio sameLang|diffLang|anyLang`.
+    pub radio_language: RadioLanguage,
 }
 
 impl Default for Session {
@@ -83,6 +86,7 @@ impl Default for Session {
             show_lyrics: None,
             mini_visualizer: None,
             time_remaining: None,
+            radio_language: RadioLanguage::Any,
         }
     }
 }

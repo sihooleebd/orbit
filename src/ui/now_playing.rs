@@ -144,8 +144,11 @@ fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool) {
         album.push(Span::styled(format!(" · {y}"), dim));
     }
     items.push((8, Line::from(album)));
-    if !t.genre.is_empty() {
-        items.push((5, Line::from(vec![icon(app.icons.genre), Span::styled(t.genre.clone(), dim)])));
+    // the language the radio sees (it tells them only with lyrics online)
+    let language = app.langs.as_ref().filter(|_| app.cfg.lyrics.online).and_then(|l| l.get(&t.path)).map(crate::lang::name);
+    let genre: Vec<&str> = [t.genre.as_str()].into_iter().filter(|g| !g.is_empty()).chain(language).collect();
+    if !genre.is_empty() {
+        items.push((5, Line::from(vec![icon(app.icons.genre), Span::styled(genre.join(" · "), dim)])));
     }
     if t.album_artist != t.artist && !t.album_artist.is_empty() {
         items.push((3, Line::from(vec![Span::styled("album by ", dim), Span::styled(t.album_artist.clone(), fg)])));

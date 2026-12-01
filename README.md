@@ -14,7 +14,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
 
 <p align="center"><img src="assets/overview.png" width="860" alt="The library, browsing a folder, with the playing track highlighted"></p>
 
-- **Radio**: orbit fingerprints every track in the background (MFCC timbre plus spectral features) and plays what sounds alike. `M` starts a radio from the selected track, album or artist; the **Radio** smart playlist fills itself from what you've been playing.
+- **Radio**: orbit fingerprints every track in the background (MFCC timbre plus spectral features) and plays what sounds alike. `M` starts a radio from the selected track, album or artist, in any language, the same one, or only others; the **Radio** smart playlist fills itself from what you've been playing.
 - **Library**: browse by folder, artist, album, genre, year or all tracks, with 10 sort orders. Tags are read from the files, and when they're missing orbit falls back to file names ("003 - King Gnu - 白日"). Metadata is cached, so startup is instant, and files you add, remove or retag show up within a minute on their own.
 - **Tag editor**: `e` fixes the title, artist, album, album artist, genre, year and track number of a track, or of a whole album at once.
 - **Search**: fzf-style fuzzy search across title, artist, album and file name. It has field filters (`a:yoasobi y:2019-`) and treats katakana and hiragana, full-width and half-width characters, and accented letters as equal.
@@ -52,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.1
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.2
 ```
 
 Or from a local clone (re-run to update):
@@ -178,7 +178,7 @@ speed <1.25|+0.1|reset>           shuffle [on|off]             repeat [off|all|o
 sleep <30|1h30m|end|off>          loop <a|b|clear>             eq <on|off|PRESET|band N DB|preamp DB|reset>
 theme [name]  vis [bars|mirror|blocks|wave|vu|cassette]  sort <key> [asc|desc]  view <folders|artists|…>
 goto <tab>    add <path>…   clear   save <name>   load <name>   playlist new|delete|rename …   search <text>
-rescan   radio   download <url> [folder]   lyrics offset <ms|+ms|-ms|reset>   fav [on|off]   status [format]
+rescan   radio [sameLang|diffLang|anyLang]   download <url> [folder]   lyrics offset <ms|+ms|-ms|reset>   fav [on|off]   status [format]
 reload   help   quit
 ```
 
@@ -191,6 +191,7 @@ The first time orbit sees your library it listens to each track in the backgroun
 - `M` on a track plays it, then the 50 tracks that sound most like it. On an album, artist or playlist, the radio follows the sound of all of it.
 - `:radio` (or `orbit ctl radio`) starts one from the playing track and keeps it playing.
 - The **Radio** smart playlist holds what sounds like your recent and most played tracks.
+- `:radio sameLang` keeps to the language of what it started from, `:radio diffLang` plays only other languages, `:radio anyLang` lifts the rule. `M` remembers the last one. This needs `online = true` under `[lyrics]`: orbit reads each song's language from its lyrics (and from titles in Japanese, Korean or other telling scripts), so it learns more as lyrics come in. Now Playing shows the language it found.
 
 ## Download
 

@@ -926,7 +926,7 @@ dirs = []
 offset_ms = 0
 # For tracks without lyrics, look them up on lrclib.net (this sends the artist, title, album and
 # length) and save them as <track>.lrc next to the file. L (fetch-lyrics) looks up the playing
-# track either way. Needs curl.
+# track either way. Needs curl. Also lets `radio sameLang` / `radio diffLang` tell songs' languages.
 online = false
 
 [eq]
@@ -1026,7 +1026,8 @@ enabled = true
 #   playlist rename <old> <new>       Rename a playlist
 #   search <text>                     Open search with text
 #   rescan                            Rescan the library
-#   radio                             Play the playing track, then what sounds most like it
+#   radio [sameLang|diffLang|anyLang] Play the playing track, then what sounds most like it (in its
+#                                     language, in others, or any)
 #   download <url> [folder]           Download audio with yt-dlp into a music folder (default Downloads)
 #   lyrics offset <ms|+ms|-ms|reset>  Shift lyric timing for this track
 #   fav [on|off]                      Favorite the playing track

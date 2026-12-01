@@ -26,13 +26,14 @@ use crate::dsp::{EQ_FREQS, EQ_MAX_DB, EQ_PRESETS};
 use crate::ipc::IpcServer;
 use crate::keymap::{Action, Binding, Keymap};
 use crate::library::{self, BrowseMode, Group, Library, ScanMsg, SortKey, TAG_FIELDS, Track, TrackId, fmt_duration};
+use crate::lang::{self, Languages};
 use crate::lyrics::{self, Lyrics};
 use crate::media::Media;
 use crate::notify;
 use crate::player::{Engine, EngineEvent, PlayState};
 use crate::playlist::{self, Playlists, Smart};
 use crate::queue::Queue;
-use crate::radio::{self, Features};
+use crate::radio::{self, Features, RadioLanguage};
 use crate::search::Searcher;
 use crate::state::State;
 use crate::theme::{self, Icons, Theme};
@@ -275,6 +276,8 @@ enum Done {
     Lyrics { path: PathBuf, result: Result<Option<Lyrics>, String>, asked: bool },
     /// Tags written: how many files, and the errors of the others.
     Tags { saved: usize, errors: Vec<String> },
+    /// Languages detected for tracks that had none cached.
+    Languages(Vec<(PathBuf, Option<&'static str>)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +388,8 @@ fn files_fingerprint(lib: &Library) -> u64 {
 
 /// Radio fingerprints, in the cache folder.
 const RADIO_FILE: &str = "radio.json";
+/// Track languages, in the cache folder.
+const LANG_FILE: &str = "languages.json";
 const DEFAULT_STATUS: &str = "{state} {artist} - {title} [{position}/{duration}] vol {volume}%";
 
 pub struct App {
@@ -510,6 +515,11 @@ pub struct App {
     last_scan: Instant,
     /// The files the last scan found (see `files_fingerprint`).
     scan_fingerprint: u64,
+    /// Track languages for `radio sameLang|diffLang` (None in tests: nothing gets detected).
+    pub langs: Option<Languages>,
+    langs_dirty: bool,
+    /// Languages are being detected in the background.
+    langs_running: bool,
 }
 
 impl App {
@@ -519,6 +529,7 @@ impl App {
         let mut app = App::build(cfg, paths, cli, engine.ok());
         app.media = Media::new(Duration::from_secs(app.cfg.playback.seek_step_secs as u64));
         app.features = Some(Features::load(&app.paths.cache_dir.join(RADIO_FILE)));
+        app.langs = Some(Languages::load(&app.paths.cache_dir.join(LANG_FILE)));
         if let Some(e) = err {
             app.flash(e, MsgKind::Error);
         }
@@ -630,6 +641,9 @@ impl App {
             rescan_pending: false,
             last_scan: Instant::now(),
             scan_fingerprint: 0,
+            langs: None,
+            langs_dirty: false,
+            langs_running: false,
             cfg,
             paths,
         };
@@ -757,6 +771,7 @@ impl App {
             if self.state_dirty || playing {
                 self.save_state();
             }
+            self.save_languages();
             self.last_save = Instant::now();
         }
         if self.message.as_ref().is_some_and(|m| m.at.elapsed() >= self.message_timeout()) {
@@ -843,6 +858,8 @@ impl App {
             self.lyrics_offset_ms = self.effective_lyrics_offset(&track);
             self.lyrics_scroll = 0;
             self.lyrics_manual = None;
+            let code = self.lyrics.as_ref().and_then(|l| lang::detect(&l.plain_text()));
+            self.note_language(&track.path, code);
             let l = &self.cfg.lyrics;
             // one lookup at a time: skipping through tracks doesn't start one per track
             let idle = self.lyrics_lookup.is_none();
@@ -999,6 +1016,7 @@ impl App {
     /// Save state before exit.
     pub fn shutdown(&mut self) {
         self.save_state();
+        self.save_languages();
         if let Some(file) = self.media_cover.take().and_then(|(_, file)| file) {
             let _ = std::fs::remove_file(file);
         }
@@ -1330,6 +1348,9 @@ impl App {
                     if self.lyrics_lookup.as_ref() == Some(&path) {
                         self.lyrics_lookup = None;
                     }
+                    if let Ok(Some(found)) = &result {
+                        self.note_language(&path, lang::detect(&found.plain_text()));
+                    }
                     if self.now_playing().is_none_or(|t| t.path != path) {
                         continue; // saved next to its file, if found: it loads when the track plays again
                     }
@@ -1347,6 +1368,19 @@ impl App {
                         _ => {}
                     }
                 }
+                Done::Languages(found) => {
+                    self.langs_running = false;
+                    if let Some(langs) = self.langs.as_mut() {
+                        // what lyrics taught meanwhile stays
+                        for (path, code) in &found {
+                            if !langs.has(path) {
+                                langs.set(path, *code);
+                            }
+                        }
+                        self.langs_dirty = true;
+                        self.save_languages();
+                    }
+                }
                 Done::Tags { saved, errors } => {
                     match errors.as_slice() {
                         [] => self.flash(format!("saved tags of {}", library::plural(saved, "track")), MsgKind::Ok),
@@ -1357,6 +1391,46 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Detect, in the background, the language of every track that has none cached. Only with lyrics
+    /// online: the language radio tells languages by lyrics, which that keeps coming in.
+    fn start_languages(&mut self) {
+        if !self.cfg.lyrics.online || self.langs_running {
+            return;
+        }
+        let Some(langs) = &self.langs else { return };
+        let todo: Vec<Track> = self.lib.tracks.iter().filter(|t| !langs.has(&t.path)).cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        self.langs_running = true;
+        let (tx, cfg) = (self.done_tx.clone(), self.cfg.lyrics.clone());
+        let _ = std::thread::Builder::new().name("languages".into()).spawn(move || {
+            // a tag reader panicking on a broken file only loses that file's language
+            let detect = |t: &Track| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lang::of_track(t, &cfg))).ok().flatten();
+            let _ = tx.send(Done::Languages(todo.iter().map(|t| (t.path.clone(), detect(t))).collect()));
+        });
+    }
+
+    /// What a track's lyrics say about its language (they know better than its title).
+    fn note_language(&mut self, path: &std::path::Path, code: Option<&'static str>) {
+        let (Some(langs), Some(code)) = (self.langs.as_mut().filter(|_| self.cfg.lyrics.online), code) else { return };
+        if langs.set(path, Some(code)) {
+            self.langs_dirty = true;
+        }
+    }
+
+    fn save_languages(&mut self) {
+        if let Some(langs) = self.langs.as_ref().filter(|_| self.langs_dirty) {
+            let _ = langs.save(&self.paths.cache_dir.join(LANG_FILE));
+            self.langs_dirty = false;
+        }
+    }
+
+    /// The radio's language rule: same / other need lyrics online (that's how languages are told).
+    fn radio_language(&self) -> RadioLanguage {
+        if self.cfg.lyrics.online { self.state.session.radio_language } else { RadioLanguage::Any }
     }
 
     /// Rescan the music folders now, or right after the scan that's running. A `quiet` scan shows
@@ -2894,7 +2968,14 @@ impl App {
                 self.rescan(false);
                 Ok("rescanning…".into())
             }
-            Command::Radio => {
+            Command::Radio(rule) => {
+                if let Some(rule) = rule {
+                    if rule != RadioLanguage::Any && !self.cfg.lyrics.online {
+                        return Err("the language radio tells languages by lyrics: set online = true under [lyrics]".into());
+                    }
+                    self.state.session.radio_language = rule;
+                    self.state_dirty = true;
+                }
                 let seeds = self.engine.as_ref().and_then(Engine::current).into_iter().collect();
                 self.start_radio(seeds)
             }
@@ -3127,6 +3208,7 @@ impl App {
         if self.cfg.library != old.library {
             self.rescan(false);
         }
+        self.start_languages(); // lyrics online may have been turned on
         let reply = match warnings.as_slice() {
             [] => "config reloaded".to_string(),
             [w] => format!("config reloaded, {w}"),
@@ -3388,6 +3470,7 @@ impl App {
             self.refresh_overlay();
         }
         self.start_analysis();
+        self.start_languages();
     }
 
     // ---- radio, downloads, media keys ----
@@ -3431,10 +3514,29 @@ impl App {
     }
 
     /// Up to `k` tracks that sound most like `seeds`, nearest first.
+    /// Up to `k` tracks that sound most like `seeds`, nearest first, in the languages the radio's
+    /// language rule allows (any, when the seeds' language isn't known).
     fn similar(&self, seeds: &[TrackId], k: usize) -> Vec<TrackId> {
         let Some(f) = &self.features else { return Vec::new() };
-        let pool: Vec<(TrackId, &[f32])> = self.lib.tracks.iter().filter_map(|t| Some((t.id, f.get(&t.path)?))).collect();
+        let (rule, seed_langs) = self.radio_rule(seeds);
+        let lang = |t: &Track| self.langs.as_ref().and_then(|l| l.get(&t.path));
+        let pool: Vec<(TrackId, &[f32])> = self
+            .lib
+            .tracks
+            .iter()
+            .filter(|t| seeds.contains(&t.id) || rule.allows(&seed_langs, lang(t)))
+            .filter_map(|t| Some((t.id, f.get(&t.path)?)))
+            .collect();
         radio::recommend(&pool, seeds, k)
+    }
+
+    /// The language rule that applies to a radio from `seeds`, and their languages.
+    fn radio_rule(&self, seeds: &[TrackId]) -> (RadioLanguage, Vec<&str>) {
+        let mut langs: Vec<&str> = seeds.iter().filter_map(|id| self.langs.as_ref()?.get(&self.lib.get(*id)?.path)).collect();
+        langs.sort_unstable();
+        langs.dedup();
+        let rule = if langs.is_empty() { RadioLanguage::Any } else { self.radio_language() };
+        (rule, langs)
     }
 
     fn smart_tracks(&self, kind: Smart) -> Vec<TrackId> {
@@ -3461,7 +3563,16 @@ impl App {
                 None => "radio: that audio couldn't be analysed".into(),
             });
         }
-        let reply = format!("radio: {} like {}", library::plural(similar.len(), "track"), self.describe(&seeds));
+        let (rule, langs) = self.radio_rule(&seeds);
+        let names = langs.iter().map(|c| lang::name(c)).collect::<Vec<_>>().join("/");
+        let n = library::plural(similar.len(), "track");
+        let like = self.describe(&seeds);
+        let reply = match (self.radio_language(), rule) {
+            (RadioLanguage::Same, RadioLanguage::Same) => format!("radio: {n} in {names} like {like}"),
+            (RadioLanguage::Other, RadioLanguage::Other) => format!("radio: {n} like {like}, none in {names}"),
+            (RadioLanguage::Any, _) => format!("radio: {n} like {like}"),
+            _ => format!("radio: {n} like {like} (its language isn't known yet, so any language)"),
+        };
         let ids = std::iter::once(first).chain(similar).collect();
         if self.is_current(first) && self.play_state() != PlayState::Stopped {
             self.queue.set(ids, Some(0));
@@ -5103,6 +5214,37 @@ mod tests {
         b.state.session.current = Some(0);
         b.on_scan_done(Library::from_tracks(vec![fixture_dir().to_path_buf()], fake_tracks(4)));
         assert_eq!(b.paths_of(&b.queue.tracks), vec![outside], "the saved queue was dropped on restore");
+    }
+
+    #[test]
+    fn language_radio_needs_lyrics_online_and_keeps_to_its_rule() {
+        let mut app = app_with(8, false);
+        let (mut features, mut langs) = (Features::default(), Languages::default());
+        let codes = [Some("ja"), Some("ja"), Some("ja"), Some("ja"), Some("ko"), Some("ko"), None, Some("en")];
+        for (i, t) in app.lib.tracks.iter().enumerate() {
+            features.insert(&t.path, Some(vec![i as f32; radio::FEATURE_DIM]));
+            langs.set(&t.path, codes[i]);
+        }
+        app.features = Some(features);
+        app.langs = Some(langs);
+        fn lang_of<'a>(app: &'a App, ids: &[TrackId]) -> Vec<Option<&'a str>> {
+            ids.iter().map(|id| app.langs.as_ref().unwrap().get(&app.lib.tracks[*id].path)).collect()
+        }
+
+        // without lyrics online the rule can't be set, and a remembered one doesn't apply
+        app.cfg.lyrics.online = false;
+        assert!(app.exec(Command::Radio(Some(RadioLanguage::Same))).unwrap_err().contains("online = true"));
+        app.state.session.radio_language = RadioLanguage::Same;
+        assert_eq!(app.similar(&[0], 10).len(), 7, "any language");
+
+        app.cfg.lyrics.online = true;
+        let same = app.similar(&[0], 10);
+        assert_eq!(lang_of(&app, &same), [Some("ja"); 3]);
+        app.state.session.radio_language = RadioLanguage::Other;
+        let mut other = lang_of(&app, &app.similar(&[0], 10));
+        other.sort();
+        assert_eq!(other, [Some("en"), Some("ko"), Some("ko")], "no Japanese, no unknowns");
+        assert_eq!(app.similar(&[6], 10).len(), 7, "a seed of unknown language: any language");
     }
 
     #[test]
