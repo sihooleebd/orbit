@@ -93,42 +93,12 @@ Now Playing (click the player bar) with album art, synced lyrics, what's next an
   </tr>
 </table>
 
-A radio from one track (`M`), and fuzzy search (`/`) across Japanese, Korean and romanized names:
-
-<table>
-  <tr>
-    <td width="50%"><img src="assets/radio.png" width="100%" alt="A radio queue of similar-sounding tracks"></td>
-    <td width="50%"><img src="assets/search.png" width="100%" alt="Fuzzy search results"></td>
-  </tr>
-</table>
-
 The equalizer (a page of Settings) and the help screen (`?`):
 
 <table>
   <tr>
     <td width="50%"><img src="assets/equalizer.png" width="100%" alt="The equalizer page of Settings, with the presets"></td>
     <td width="50%"><img src="assets/help.png" width="100%" alt="The help screen"></td>
-  </tr>
-</table>
-
-### Themes
-
-32 built in; `ctrl+t` cycles them live, `orbit --list-themes` shows them all:
-
-<table>
-  <tr>
-    <td align="center" width="20%"><img src="assets/themes/orbit.png" width="100%"><br><sub>orbit</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/ember.png" width="100%"><br><sub>ember</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/catppuccin-mocha.png" width="100%"><br><sub>catppuccin-mocha</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/tokyo-night.png" width="100%"><br><sub>tokyo-night</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/dracula.png" width="100%"><br><sub>dracula</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="20%"><img src="assets/themes/nord.png" width="100%"><br><sub>nord</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/gruvbox-dark.png" width="100%"><br><sub>gruvbox-dark</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/rose-pine.png" width="100%"><br><sub>rose-pine</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/kanagawa.png" width="100%"><br><sub>kanagawa</sub></td>
-    <td align="center" width="20%"><img src="assets/themes/catppuccin-latte.png" width="100%"><br><sub>catppuccin-latte</sub></td>
   </tr>
 </table>
 
