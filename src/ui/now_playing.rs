@@ -1,7 +1,9 @@
-//! Now Playing tab: album art, track details, lyrics (synced lines follow playback) and the big
-//! visualizer. On small terminals the art goes first, then the lyrics.
+//! Now Playing tab: album art, track details, lyrics (synced lines follow playback, karaoke style
+//! with word timings), what plays next and the big visualizer. On small terminals the art goes
+//! first, then the lyrics.
 
 use std::cmp::Reverse;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -10,12 +12,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use super::text::{home_relative, marquee, truncate_start, width, wrap};
+use super::text::{home_relative, marquee, truncate_spans, truncate_start, width, wrap};
 use super::widgets;
 use crate::app::{App, Hit, Sleep};
 use crate::config::Align;
 use crate::keymap::Action;
-use crate::library::{Track, fmt_duration};
+use crate::library::{Track, TrackId, fmt_duration, plural};
 use crate::lyrics::Lyrics;
 use crate::visualizer::{VisMode, Visualizer, band_count};
 
@@ -24,6 +26,7 @@ struct Plan {
     /// Art rows (the image is twice as many columns wide); 0 = no art.
     art_rows: u16,
     lyrics: Option<Rect>,
+    up_next: Option<Rect>,
     vis: Option<Rect>,
 }
 
@@ -39,9 +42,16 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) -> Option<u
         app.art.render(Rect::new(inner.x, inner.y, art_w.min(inner.width), plan.art_rows.min(inner.height)), f.buffer_mut(), &app.theme);
         text_area = Rect { x: inner.x + art_w + 3, width: inner.width.saturating_sub(art_w + 3), ..inner };
     }
+    if let Some(rect) = plan.up_next {
+        for (cell, id) in up_next(f.buffer_mut(), app, rect) {
+            if let Some(t) = app.lib.get(id).cloned() {
+                app.art.render_thumb(&t, cell, f.buffer_mut(), &app.theme);
+            }
+        }
+    }
     let app = &*app;
     let buf = f.buffer_mut();
-    details(buf, app, text_area);
+    details(buf, app, text_area, plan.up_next.is_none());
     if let Some(rect) = plan.lyrics {
         lyrics_pane(buf, app, rect, hit);
     }
@@ -49,7 +59,8 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) -> Option<u
 }
 
 /// Lyrics at the side from ~72 columns (stacked under the details on tall narrow terminals), art
-/// when the details still get ~28 columns, the visualizer in what's left (if at least a few rows).
+/// when the details still get ~28 columns, Up next when the visualizer keeps half of what's left,
+/// the visualizer in what's left (if at least a few rows).
 fn plan(app: &App, area: Rect) -> Plan {
     let bordered = widgets::borders(app).is_some();
     let chrome = if bordered { 2 } else { 1 };
@@ -74,6 +85,12 @@ fn plan(app: &App, area: Rect) -> Plan {
         lyrics_h = if rest >= 16 { rest * 3 / 5 } else { rest };
         rest -= lyrics_h;
     }
+    let mut next_h = 0;
+    if rest >= 3 * chrome + 8 && !app.queue.up_next(1).is_empty() && app.now_playing().is_some() {
+        let per_track = if app.art.has_graphics() { 2 } else { 1 };
+        next_h = (chrome + per_track * 6).min(rest / 2);
+        rest -= next_h;
+    }
     if rest < chrome + 2 {
         // too little for a visualizer: give the rows back
         if lyrics_h > 0 {
@@ -83,12 +100,14 @@ fn plan(app: &App, area: Rect) -> Plan {
         }
         rest = 0;
     }
-    let [info, lyr, vis] =
-        Layout::vertical([Constraint::Length(info_h), Constraint::Length(lyrics_h), Constraint::Length(rest)]).areas(main);
+    let [info, lyr, next, vis] = Layout::vertical(
+        [Constraint::Length(info_h), Constraint::Length(lyrics_h), Constraint::Length(next_h), Constraint::Length(rest)],
+    )
+    .areas(main);
     if lyrics_h > 0 {
         lyrics = Some(lyr);
     }
-    Plan { info, art_rows, lyrics, vis: (rest > 0).then_some(vis) }
+    Plan { info, art_rows, lyrics, up_next: (next_h > 0).then_some(next), vis: (rest > 0).then_some(vis) }
 }
 
 fn info_block(app: &App, w: u16) -> ratatui::widgets::Block<'static> {
@@ -100,9 +119,10 @@ fn info_block(app: &App, w: u16) -> ratatui::widgets::Block<'static> {
     widgets::titles(widgets::panel(app, false), vec![Span::raw(format!("{} Now Playing", app.icons.track))], right, w)
 }
 
-/// Title, artist, album, genre, technical details, stats, file and what's next — lower-priority
-/// lines are dropped when the area is short; vertically centered when there's room to spare.
-fn details(buf: &mut Buffer, app: &App, area: Rect) {
+/// Title, artist, album, genre, technical details, stats, the album, history, file and (`show_next`)
+/// what's next — lower-priority lines are dropped when the area is short; vertically centered when
+/// there's room to spare.
+fn details(buf: &mut Buffer, app: &App, area: Rect, show_next: bool) {
     if area.is_empty() {
         return;
     }
@@ -133,9 +153,15 @@ fn details(buf: &mut Buffer, app: &App, area: Rect) {
     items.push((2, Line::from("")));
     items.push((6, Line::styled(tech(t), dim)));
     items.push((7, Line::from(stats(app, t))));
+    if let Some(album) = album_line(app, t) {
+        items.push((5, Line::styled(album, dim)));
+    }
+    if let Some(history) = history_line(app, t) {
+        items.push((4, Line::styled(history, dim)));
+    }
     items.push((1, Line::from("")));
     items.push((4, Line::styled(truncate_start(&home_relative(&t.path), w).into_owned(), dim)));
-    if let Some(next) = app.queue.peek_advance().and_then(|id| app.track(id)).filter(|_| !app.queue.stop_after_current && app.sleep != Some(Sleep::EndOfTrack)) {
+    if let Some(next) = app.queue.peek_advance().filter(|_| show_next).and_then(|id| app.track(id)).filter(|_| !app.queue.stop_after_current && app.sleep != Some(Sleep::EndOfTrack)) {
         items.push((1, Line::from("")));
         items.push((
             3,
@@ -203,7 +229,7 @@ fn tech(t: &Track) -> String {
     parts.join(" · ")
 }
 
-/// "♥ favorite · 12 plays · track 3 · disc 2"
+/// "♥ favorite · 12 plays · 2 skips"
 fn stats(app: &App, t: &Track) -> Vec<Span<'static>> {
     let dim = widgets::dim(app);
     let mut v = Vec::new();
@@ -220,20 +246,107 @@ fn stats(app: &App, t: &Track) -> Vec<Span<'static>> {
         },
         Style::new().fg(app.theme.fg),
     ));
-    if let Some(n) = t.track_no {
-        v.push(Span::styled(format!(" · track {n}"), dim));
-    }
-    if let Some(d) = t.disc_no.filter(|d| *d > 1) {
-        v.push(Span::styled(format!(" · disc {d}"), dim));
+    let skips = app.state.stats(&t.path).skips;
+    if skips > 0 {
+        v.push(Span::styled(format!(" · {}", plural(skips as usize, "skip")), dim));
     }
     v
+}
+
+/// "track 3 of 12 · disc 1 of 2 · album 48:12", counting the album's tracks in the library.
+fn album_line(app: &App, t: &Track) -> Option<String> {
+    let album: Vec<&Track> = app.lib.tracks.iter().filter(|o| o.album == t.album && o.album_artist == t.album_artist).collect();
+    let mut parts = Vec::new();
+    if let Some(n) = t.track_no {
+        let on_disc = album.iter().filter(|o| o.disc_no == t.disc_no).count();
+        parts.push(if on_disc > 1 { format!("track {n} of {on_disc}") } else { format!("track {n}") });
+    }
+    let discs = album.iter().filter_map(|o| o.disc_no).max().unwrap_or(1);
+    if let Some(d) = t.disc_no.filter(|_| discs > 1) {
+        parts.push(format!("disc {d} of {discs}"));
+    }
+    if album.len() > 1 {
+        parts.push(format!("album {}", fmt_duration(album.iter().map(|o| o.duration).sum())));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// "added 2 months ago · played yesterday · ReplayGain -6.5 dB"
+fn history_line(app: &App, t: &Track) -> Option<String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut parts = Vec::new();
+    if t.mtime > 0 {
+        parts.push(format!("added {}", ago(now.saturating_sub(t.mtime))));
+    }
+    let last = app.state.stats(&t.path).last_played;
+    if last > 0 {
+        parts.push(format!("played {}", ago(now.saturating_sub(last))));
+    }
+    if let Some(g) = t.rg_track_gain {
+        parts.push(format!("ReplayGain {g:+.1} dB"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", "2 months ago", "3 years ago"
+fn ago(secs: u64) -> String {
+    let (min, h, d) = (secs / 60, secs / 3600, secs / 86_400);
+    match () {
+        _ if min == 0 => "just now".into(),
+        _ if h == 0 => format!("{min} min ago"),
+        _ if d == 0 => format!("{h} h ago"),
+        _ if d == 1 => "yesterday".into(),
+        _ if d < 60 => format!("{d} days ago"),
+        _ if d < 730 => format!("{} months ago", d / 30),
+        _ => format!("{} years ago", d / 365),
+    }
+}
+
+/// The tracks that play next: with a cover each when the terminal draws images (two rows: title and
+/// length, then artist and album), else one row each. Returns where the covers go.
+fn up_next(buf: &mut Buffer, app: &App, rect: Rect) -> Vec<(Rect, TrackId)> {
+    let q = &app.queue;
+    let upcoming: Vec<&Track> = q.up_next(q.len()).iter().filter_map(|&i| q.tracks.get(i)).filter_map(|&id| app.track(id)).collect();
+    let (th, dim) = (&app.theme, widgets::dim(app));
+    let left: Duration = upcoming.iter().map(|t| t.duration).sum();
+    let right = vec![Span::styled(format!("{} · {} left", plural(upcoming.len(), "track"), fmt_duration(left)), dim)];
+    let block = widgets::titles(widgets::panel(app, false), vec![Span::raw(format!("{} Up next", app.icons.queue))], right, rect.width);
+    let inner = block.inner(rect);
+    block.render(rect, buf);
+    let covers = app.art.has_graphics();
+    let per_track = if covers { 2 } else { 1 };
+    let mut out = Vec::new();
+    for (k, t) in upcoming.iter().take((inner.height / per_track) as usize).enumerate() {
+        let y = inner.y + k as u16 * per_track;
+        let mut x = inner.x;
+        if covers && inner.width >= 30 {
+            out.push((Rect::new(x, y, 4, 2), t.id));
+            x += 6;
+        }
+        let length = fmt_duration(t.duration);
+        let length_w = width(&length) as u16;
+        let text_w = inner.right().saturating_sub(x + length_w + 2);
+        let title = Span::styled(t.title.clone(), Style::new().fg(th.fg).add_modifier(Modifier::BOLD));
+        let by = vec![Span::styled(t.artist.clone(), Style::new().fg(th.accent2)), Span::styled(" · ", dim), Span::styled(t.album.clone(), dim)];
+        if covers {
+            widgets::line(buf, x, y, truncate_spans(vec![title], text_w as usize), text_w);
+            widgets::line(buf, x, y + 1, truncate_spans(by, text_w as usize), text_w);
+        } else {
+            let mut row = vec![Span::styled(format!("{:>2}  ", k + 1), dim), title, Span::styled(" — ", dim)];
+            row.extend(by);
+            widgets::line(buf, x, y, truncate_spans(row, text_w as usize), text_w);
+        }
+        buf.set_stringn(inner.right().saturating_sub(length_w), y, &length, length_w as usize, dim);
+    }
+    out
 }
 
 fn lyrics_pane(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
     let dim = widgets::dim(app);
     let mut right = Vec::new();
     if let Some(ly) = &app.lyrics {
-        let mut parts = vec![if ly.synced { "synced" } else { "plain" }.to_string()];
+        let karaoke = ly.lines.iter().any(|l| !l.words.is_empty());
+        let mut parts = vec![if karaoke { "karaoke" } else if ly.synced { "synced" } else { "plain" }.to_string()];
         if !ly.source.is_empty() {
             parts.push(ly.source.clone());
         }
@@ -270,7 +383,8 @@ fn lyrics_pane(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
 }
 
 /// Synced lyrics following playback: the current line centered, bold, in `lyric_active`; the
-/// others in `lyric`, fading with distance.
+/// others in `lyric`, fading with distance. A current line with word timings fills in karaoke
+/// style: what has been sung in `lyric_active`, the rest in `lyric`.
 fn follow(buf: &mut Buffer, app: &App, area: Rect, ly: &Lyrics) {
     let w = area.width as usize;
     let h = area.height as i32;
@@ -284,12 +398,19 @@ fn follow(buf: &mut Buffer, app: &App, area: Rect, ly: &Lyrics) {
     };
     let wrapped: Vec<Vec<String>> = (0..ly.lines.len()).map(|i| wrap(text(i), w)).collect();
     let rows = |i: usize| wrapped[i].len() as i32;
+    let pos = app.position();
     let mut draw = |i: usize, y: i32| {
         let style = lyric_style(app, if active(i) { 0 } else { i.abs_diff(anchor) }, active(i));
+        let sung = active(i).then(|| ly.sung_chars(i, pos, app.lyrics_offset_ms)).flatten();
+        let sung = sung.map(|k| sung_per_row(&wrapped[i], &ly.lines[i].text, k));
         for (r, s) in wrapped[i].iter().enumerate() {
             let yy = y + r as i32;
             if (0..h).contains(&yy) {
-                aligned(buf, app, area, area.y + yy as u16, s, style);
+                let y = area.y + yy as u16;
+                match &sung {
+                    Some(k) => karaoke_row(buf, app, area, y, s, k[r]),
+                    None => aligned(buf, app, area, y, s, style),
+                }
             }
         }
     };
@@ -336,11 +457,41 @@ fn scrolled(buf: &mut Buffer, app: &App, outer: Rect, inner: Rect, ly: &Lyrics) 
 }
 
 fn aligned(buf: &mut Buffer, app: &App, area: Rect, y: u16, s: &str, style: Style) {
-    let x = match app.cfg.ui.lyrics_align {
+    let x = aligned_x(app, area, s);
+    buf.set_stringn(x, y, s, area.right().saturating_sub(x) as usize, style);
+}
+
+fn aligned_x(app: &App, area: Rect, s: &str) -> u16 {
+    match app.cfg.ui.lyrics_align {
         Align::Center => area.x + (area.width.saturating_sub(width(s) as u16)) / 2,
         Align::Left => area.x,
-    };
-    buf.set_stringn(x, y, s, area.right().saturating_sub(x) as usize, style);
+    }
+}
+
+/// How many characters of each row of `text` wrapped into `rows` are among its first `sung`.
+fn sung_per_row(rows: &[String], text: &str, sung: usize) -> Vec<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut before = 0; // characters of the text before this row
+    rows.iter()
+        .map(|row| {
+            let n = row.chars().count();
+            let lit = sung.saturating_sub(before).min(n);
+            before += n;
+            if chars.get(before) == Some(&' ') {
+                before += 1; // the space the row was broken at
+            }
+            lit
+        })
+        .collect()
+}
+
+/// A row of the karaoke line: its first `sung` characters lit, the rest in the plain lyric color.
+fn karaoke_row(buf: &mut Buffer, app: &App, area: Rect, y: u16, s: &str, sung: usize) {
+    let x = aligned_x(app, area, s);
+    let split = s.char_indices().nth(sung).map_or(s.len(), |(b, _)| b);
+    let (x, _) = buf.set_stringn(x, y, &s[..split], area.right().saturating_sub(x) as usize, lyric_style(app, 0, true));
+    let rest = Style::new().fg(app.theme.lyric).add_modifier(Modifier::BOLD);
+    buf.set_stringn(x, y, &s[split..], area.right().saturating_sub(x) as usize, rest);
 }
 
 /// `lyric_active` + bold for the current line; `lyric` for the others, blended toward the
@@ -400,6 +551,22 @@ mod tests {
         assert_eq!(blend(Color::Rgb(200, 100, 0), Color::Rgb(0, 0, 0), 0.5), Some(Color::Rgb(100, 50, 0)));
         assert_eq!(blend(Color::Rgb(200, 100, 0), Color::Rgb(0, 0, 0), 0.0), Some(Color::Rgb(200, 100, 0)));
         assert_eq!(blend(Color::DarkGray, Color::Reset, 0.5), None);
+    }
+
+    #[test]
+    fn karaoke_highlight_carries_across_wrapped_rows() {
+        let text = "Never gonna give you up";
+        let rows = wrap(text, 12);
+        assert_eq!(rows, ["Never gonna", "give you up"]);
+        let per = |k| sung_per_row(&rows, text, k);
+        assert_eq!([per(0), per(5), per(11), per(12), per(15), per(23)], [[0, 0], [5, 0], [11, 0], [11, 0], [11, 3], [11, 11]]);
+    }
+
+    #[test]
+    fn ago_reads_naturally() {
+        let secs = [0, 59, 60, 3599, 3600, 86_399, 86_400, 172_800, 5_184_000, 63_072_000];
+        let want = ["just now", "just now", "1 min ago", "59 min ago", "1 h ago", "23 h ago", "yesterday", "2 days ago", "2 months ago", "2 years ago"];
+        assert_eq!(secs.map(ago), want);
     }
 
     #[test]

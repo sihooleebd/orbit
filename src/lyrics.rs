@@ -38,6 +38,9 @@ pub struct Lyrics {
 pub struct LyricLine {
     pub time: Option<Duration>,
     pub text: String,
+    /// Karaoke timings, by time: (when, byte offset in `text` where the part sung from then
+    /// starts). An offset at the end of `text` marks when the line ends. Empty when unknown.
+    pub words: Vec<(Duration, usize)>,
 }
 
 /// Find lyrics for `track` according to `cfg` (sidecar -> lyric dirs -> embedded). None if none found
@@ -196,16 +199,28 @@ fn sylt(tag: &Tag, sample_rate: Option<u32>) -> Option<Lyrics> {
     let syllables = frame.content.iter().any(|(_, s)| s.starts_with(['\n', '\r']));
     let mut lines: Vec<LyricLine> = Vec::new();
     for (time, text) in &frame.content {
+        let time = Duration::from_millis(millis(*time));
         match lines.last_mut() {
-            Some(line) if syllables && !text.starts_with(['\n', '\r']) => line.text.push_str(text),
-            _ => lines.push(LyricLine { time: Some(Duration::from_millis(millis(*time))), text: text.clone() }),
+            Some(line) if syllables && !text.starts_with(['\n', '\r']) => {
+                line.words.push((time, line.text.len()));
+                line.text.push_str(text);
+            }
+            _ => lines.push(LyricLine { time: Some(time), text: text.clone(), words: if syllables { vec![(time, 0)] } else { Vec::new() } }),
         }
     }
     for line in &mut lines {
+        let lead = line.text.len() - line.text.trim_start().len();
         line.text = match line.text.trim() {
             "" => GAP.to_string(),
             t => t.to_string(),
         };
+        let len = line.text.len();
+        for (_, at) in &mut line.words {
+            *at = at.saturating_sub(lead).min(len);
+        }
+        if line.words.len() < 2 {
+            line.words.clear(); // one syllable: nothing to sing word by word
+        }
     }
     lines.sort_by_key(|l| l.time);
     let lyrics = Lyrics { lines, synced: true, source: String::new(), offset_ms: 0 };
@@ -247,13 +262,16 @@ pub fn parse_lrc(text: &str) -> Lyrics {
             rest = after.trim_start();
         }
         if !times.is_empty() {
-            let text = match strip_word_times(rest) {
-                t if t.is_empty() => GAP.to_string(),
-                t => t,
+            let (text, mut words) = match split_word_times(rest) {
+                (t, _) if t.is_empty() => (GAP.to_string(), Vec::new()),
+                tw => tw,
             };
-            timed.extend(times.into_iter().map(|t| LyricLine { time: Some(t), text: text.clone() }));
+            if times.len() > 1 {
+                words.clear(); // word times are absolute: they can't fit every repeat of the line
+            }
+            timed.extend(times.into_iter().map(|t| LyricLine { time: Some(t), text: text.clone(), words: words.clone() }));
         } else if !header {
-            plain.push(LyricLine { time: None, text: strip_word_times(line) });
+            plain.push(LyricLine { time: None, text: split_word_times(line).0, words: Vec::new() });
         }
     }
     if !timed.is_empty() {
@@ -289,32 +307,51 @@ fn parse_time(tag: &str) -> Option<Duration> {
     Some(Duration::from_millis(total))
 }
 
-/// Remove enhanced-LRC word timings ("<00:12.34>" and inline "[00:12.34]") and trim. Brackets that
-/// aren't timestamps ("<3", "[Chorus]") stay.
-fn strip_word_times(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// Split enhanced-LRC word timings ("<00:12.34>" and inline "[00:12.34]") off a line: its text,
+/// trimmed, and the timings as [`LyricLine::words`]. Brackets that aren't timestamps ("<3",
+/// "[Chorus]") stay. Spaces around removed timings collapse ("word <t> word").
+fn split_word_times(text: &str) -> (String, Vec<(Duration, usize)>) {
+    // (time it starts, text)
+    let mut parts: Vec<(Option<Duration>, String)> = vec![(None, String::new())];
     let mut rest = text;
-    let mut stripped = false;
     while let Some(i) = rest.find(['<', '[']) {
         let close = if rest.as_bytes()[i] == b'<' { '>' } else { ']' };
-        match rest[i + 1..].find(close) {
-            Some(j) if parse_time(&rest[i + 1..i + 1 + j]).is_some() => {
-                out.push_str(&rest[..i]);
+        let part = &mut parts.last_mut().expect("never empty").1;
+        match rest[i + 1..].find(close).and_then(|j| Some((j, parse_time(&rest[i + 1..i + 1 + j])?))) {
+            Some((j, time)) => {
+                part.push_str(&rest[..i]);
+                parts.push((Some(time), String::new()));
                 rest = &rest[i + j + 2..];
-                stripped = true;
             }
-            _ => {
-                out.push_str(&rest[..=i]);
+            None => {
+                part.push_str(&rest[..=i]);
                 rest = &rest[i + 1..];
             }
         }
     }
-    out.push_str(rest);
-    if stripped {
-        // "word <t> word" leaves double spaces behind
-        out = out.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    parts.last_mut().expect("never empty").1.push_str(rest);
+    if parts.len() == 1 {
+        return (text.trim().to_string(), Vec::new());
     }
-    out.trim().to_string()
+    let mut out = String::with_capacity(text.len());
+    let mut words = Vec::new();
+    for (time, part) in parts {
+        if let Some(time) = time {
+            words.push((time, out.len()));
+        }
+        for c in part.chars() {
+            if c != ' ' || !(out.is_empty() || out.ends_with(' ')) {
+                out.push(c);
+            }
+        }
+    }
+    let lead = out.len() - out.trim_start().len(); // other whitespace, e.g. ideographic spaces
+    out.drain(..lead);
+    out.truncate(out.trim_end().len());
+    for (_, at) in &mut words {
+        *at = at.saturating_sub(lead).min(out.len());
+    }
+    (out, words)
 }
 
 impl Lyrics {
@@ -332,6 +369,38 @@ impl Lyrics {
         let last = self.lines.partition_point(|l| millis(l) <= at).checked_sub(1)?;
         let time = millis(&self.lines[last]);
         Some(self.lines[..last].partition_point(|l| millis(l) < time))
+    }
+
+    /// The first line from `from` on that is timed and has words (not an instrumental break).
+    pub fn next_sung(&self, from: usize) -> Option<usize> {
+        (from..self.lines.len()).find(|&i| self.lines[i].time.is_some() && !matches!(self.lines[i].text.as_str(), "" | GAP))
+    }
+
+    /// How many characters of line `i` have been sung at `pos`, for karaoke: whole syllables up to
+    /// the current one, which fills in over its length. None for lines without word timings.
+    ///
+    /// The last syllable ends at the line's end mark, else when the next line starts.
+    pub fn sung_chars(&self, i: usize, pos: Duration, extra_offset_ms: i32) -> Option<usize> {
+        let line = self.lines.get(i)?;
+        let (last_time, last_at) = *line.words.last()?;
+        let ms = |d: Duration| d.as_millis() as i64;
+        let at = ms(pos) - i64::from(self.offset_ms) - i64::from(extra_offset_ms);
+        let mut marks: Vec<(i64, usize)> = line.words.iter().map(|&(t, b)| (ms(t), b)).collect();
+        if last_at < line.text.len() {
+            let next = self.lines[i + 1..].iter().find_map(|l| l.time.filter(|t| *t > last_time));
+            marks.push((next.map_or(ms(last_time) + 1000, ms), line.text.len()));
+        }
+        let chars = |b: usize| line.text[..b].chars().count();
+        let k = marks.partition_point(|(t, _)| *t <= at);
+        Some(match k {
+            0 => chars(marks[0].1),
+            k if k == marks.len() => chars(line.text.len()),
+            k => {
+                let ((t0, b0), (t1, b1)) = (marks[k - 1], marks[k]);
+                let (c0, c1) = (chars(b0), chars(b1));
+                c0 + ((c1 - c0) as f64 * (at - t0) as f64 / (t1 - t0).max(1) as f64) as usize
+            }
+        })
     }
 
     /// All lines sharing the current line's timestamp (e.g. an original line and its translation).
@@ -363,14 +432,115 @@ const USER_AGENT: &str = concat!("orbit/", env!("CARGO_PKG_VERSION"), " (", env!
 struct Record {
     synced_lyrics: Option<String>,
     plain_lyrics: Option<String>,
+    /// YAML with word timings when `has_word_sync` (see [`lyricsfile_lrc`]).
+    lyricsfile: Option<String>,
+    has_word_sync: bool,
     duration: f64,
 }
 
 impl Record {
-    /// The synced lyrics, else the plain ones: (text, synced).
+    /// Word-timed lyrics as enhanced LRC, else the synced ones, else the plain ones: (text, synced).
     fn text(self) -> Option<(String, bool)> {
         let some = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
-        some(self.synced_lyrics).map(|s| (s, true)).or_else(|| some(self.plain_lyrics).map(|s| (s, false)))
+        let words = self.lyricsfile.as_deref().and_then(lyricsfile_lrc);
+        words.or(some(self.synced_lyrics)).map(|s| (s, true)).or_else(|| some(self.plain_lyrics).map(|s| (s, false)))
+    }
+}
+
+/// lrclib's "lyricsfile" as enhanced LRC ("[00:18.83]<00:18.83>We're <00:19.08>no …<00:22.08>"), or
+/// None when it has no word timings. It is YAML of a fixed shape, read line by line:
+///
+/// ```yaml
+/// lines:
+/// - text: "We're no strangers to love "
+///   start_ms: 18834
+///   end_ms: 22088
+///   words:
+///   - text: "We're "
+///     start_ms: 18834
+///     end_ms: 19086
+/// ```
+fn lyricsfile_lrc(yaml: &str) -> Option<String> {
+    #[derive(Default)]
+    struct Item {
+        text: String,
+        start: Option<u64>,
+        end: Option<u64>,
+    }
+    let mut lines: Vec<(Item, Vec<Item>)> = Vec::new();
+    let mut in_lines = false;
+    for raw in yaml.lines() {
+        if !in_lines {
+            in_lines = raw == "lines:";
+            continue;
+        }
+        if !raw.is_empty() && !raw.starts_with([' ', '-']) {
+            break; // the next top-level key
+        }
+        let trimmed = raw.trim_start_matches(' ');
+        let indent = raw.len() - trimmed.len();
+        let (item, new) = trimmed.strip_prefix("- ").map_or((trimmed, false), |rest| (rest, true));
+        if new && indent == 0 {
+            lines.push((Item::default(), Vec::new()));
+        }
+        let Some((line, words)) = lines.last_mut() else { continue };
+        if new && indent == 2 {
+            words.push(Item::default());
+        }
+        let target = match (new, indent) {
+            (true, 0) | (false, 2) => line,
+            (true, 2) | (false, 4) => match words.last_mut() {
+                Some(w) => w,
+                None => continue,
+            },
+            _ => continue,
+        };
+        match item.split_once(": ").map(|(k, v)| (k, v.trim())).or_else(|| item.strip_suffix(':').map(|k| (k, ""))) {
+            Some(("text", v)) => target.text = v.to_string(),
+            Some(("start_ms", v)) => target.start = v.parse().ok(),
+            Some(("end_ms", v)) => target.end = v.parse().ok(),
+            Some(_) => {}
+            // a long text folded onto the next line
+            None if !item.is_empty() => {
+                target.text.push(' ');
+                target.text.push_str(item.trim());
+            }
+            None => {}
+        }
+    }
+    if lines.iter().all(|(_, words)| words.is_empty()) {
+        return None;
+    }
+    let time = |ms: u64| format!("{:02}:{:02}.{:02}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10);
+    let mut out = String::new();
+    for (line, words) in &lines {
+        let Some(start) = line.start.or_else(|| words.first()?.start) else { continue };
+        out.push_str(&format!("[{}]", time(start)));
+        if words.is_empty() {
+            out.push_str(&yaml_scalar(&line.text));
+        }
+        for w in words {
+            if let Some(t) = w.start {
+                out.push_str(&format!("<{}>", time(t)));
+            }
+            out.push_str(&yaml_scalar(&w.text));
+        }
+        if let Some(end) = words.last().and_then(|w| w.end.or(line.end)) {
+            out.push_str(&format!("<{}>", time(end)));
+        }
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// A YAML scalar's text: "double-quoted" (JSON-style escapes), 'single-quoted' ('' is a quote) or plain.
+fn yaml_scalar(raw: &str) -> String {
+    if raw.starts_with('"') {
+        serde_json::from_str(raw).unwrap_or_else(|_| raw.trim_matches('"').to_string())
+    } else if let Some(s) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        s.replace("''", "'")
+    } else {
+        raw.to_string()
     }
 }
 
@@ -401,11 +571,13 @@ pub fn fetch(track: &Track) -> Result<Option<Lyrics>, String> {
     Ok(Some(Lyrics { source: "lrclib.net".into(), ..lyrics }))
 }
 
-/// The record within 3 s of `duration` (any, when that's unknown), the first synced one if any.
+/// The record within 3 s of `duration` (any, when that's unknown): the first with word timings,
+/// else the first synced one, else the first.
 fn best(records: Vec<Record>, duration: Duration) -> Option<Record> {
     let fits = |r: &Record| duration.is_zero() || (r.duration - duration.as_secs_f64()).abs() <= 3.0;
     let mut fitting: Vec<Record> = records.into_iter().filter(fits).collect();
-    let i = fitting.iter().position(|r| r.synced_lyrics.is_some()).unwrap_or(0);
+    let first = |f: fn(&Record) -> bool| fitting.iter().position(f);
+    let i = first(|r| r.has_word_sync).or_else(|| first(|r| r.synced_lyrics.is_some())).unwrap_or(0);
     (i < fitting.len()).then(|| fitting.swap_remove(i))
 }
 
@@ -434,6 +606,34 @@ fn lrclib(endpoint: &str, query: &[(&str, &str)]) -> Result<Option<String>, Stri
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn karaoke_word_timings() {
+        let l = parse_lrc("[00:10.00]<00:10.00>Never <00:11.00>gonna <00:12.00>give<00:13.00>\n[00:20.00]plain line");
+        assert_eq!(l.lines[0].text, "Never gonna give");
+        assert_eq!(l.lines[0].words.iter().map(|w| w.1).collect::<Vec<_>>(), [0, 6, 12, 16], "the last one marks the end");
+        let sung = |line, ms| l.sung_chars(line, Duration::from_millis(ms), 0);
+        assert_eq!([9_000, 10_000, 10_500, 11_000, 12_500, 13_000, 15_000].map(|ms| sung(0, ms)), [0, 0, 3, 6, 14, 16, 16].map(Some));
+        assert_eq!(sung(1, 21_000), None, "no word timings");
+
+        // without an end mark the last word lasts until the next line; spaces around marks collapse;
+        // progress counts characters, not bytes
+        let l = parse_lrc("[00:01.00]<00:01.00>夜に <00:02.00> 駆ける\n[00:04.00]x");
+        assert_eq!(l.lines[0].text, "夜に 駆ける");
+        assert_eq!(l.sung_chars(0, Duration::from_secs(3), 0), Some(4));
+        // a line repeated at several times can't keep absolute word times
+        assert!(parse_lrc("[00:01.00][00:30.00]<00:01.00>a <00:02.00>b").lines.iter().all(|l| l.words.is_empty()));
+    }
+
+    #[test]
+    fn lrclib_lyricsfile_becomes_enhanced_lrc() {
+        let yaml = "version: '1.0'\nmetadata:\n  title: x\nlines:\n- text: \"We're no \"\n  start_ms: 18834\n  end_ms: 22088\n  words:\n  - text: \"We\\u2019re \"\n    start_ms: 18834\n    end_ms: 19086\n  - text: 'it''s '\n    start_ms: 19086\n  - text: long\n    folded\n    start_ms: 61500\n    end_ms: 62000\n- text: 沈むように\n  start_ms: 70000\nplain: |-\n  We're no strangers\n";
+        assert_eq!(
+            lyricsfile_lrc(yaml).unwrap(),
+            "[00:18.83]<00:18.83>We\u{2019}re <00:19.08>it's <01:01.50>long folded<01:02.00>\n[01:10.00]沈むように\n"
+        );
+        assert_eq!(lyricsfile_lrc("lines:\n- text: a\n  start_ms: 1000\n"), None, "no word timings");
+    }
 
     #[test]
     fn picks_the_lrclib_record_that_fits() {

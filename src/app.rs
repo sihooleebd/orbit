@@ -241,6 +241,9 @@ pub enum Overlay {
     Prompt { title: String, input: Input, purpose: PromptPurpose },
     Confirm { message: String, action: ConfirmAction },
     Tags(TagForm),
+    /// Tap-to-sync for the playing track's lyrics: the line to tap for, the per-track offsets the
+    /// taps so far point to, and the offset before (Esc puts it back).
+    SyncLyrics { line: usize, taps: Vec<i64>, before: i32 },
 }
 
 impl Overlay {
@@ -490,6 +493,8 @@ pub struct App {
     startup_warnings: Vec<String>,
     /// What the Now Playing panel was last told: (track, state, position, when).
     media_sent: Option<(Option<TrackId>, PlayState, Duration, Instant)>,
+    /// The cover file shown in the Now Playing panel, and the track it is for.
+    media_cover: Option<(PathBuf, Option<PathBuf>)>,
     analysis: Option<Receiver<(PathBuf, Option<Vec<f32>>)>>,
     download: Option<Receiver<DownloadMsg>>,
     done_tx: Sender<Done>,
@@ -614,6 +619,7 @@ impl App {
             state_dirty: false,
             startup_warnings: Vec::new(),
             media_sent: None,
+            media_cover: None,
             analysis: None,
             download: None,
             done_tx,
@@ -732,6 +738,7 @@ impl App {
             self.refresh_accent();
             self.dirty = true;
         }
+        self.export_media_cover();
         self.check_sleep();
         if self.lyrics_manual.is_some_and(|t| t.elapsed() >= LYRICS_FOLLOW_AFTER) {
             self.lyrics_manual = None;
@@ -828,6 +835,9 @@ impl App {
         self.set_ab(None, None);
         if self.setup_track != Some(id) {
             self.setup_track = Some(id);
+            if matches!(self.overlay, Some(Overlay::SyncLyrics { .. })) {
+                self.overlay = None; // its line belongs to the previous track's lyrics
+            }
             self.art.set_track(Some(&track)); // its cover arrives in `tick`
             self.lyrics = lyrics::load(&track, &self.cfg.lyrics);
             self.lyrics_offset_ms = self.effective_lyrics_offset(&track);
@@ -989,6 +999,9 @@ impl App {
     /// Save state before exit.
     pub fn shutdown(&mut self) {
         self.save_state();
+        if let Some(file) = self.media_cover.take().and_then(|(_, file)| file) {
+            let _ = std::fs::remove_file(file);
+        }
         if let Some(f) = self.features.as_ref().filter(|_| self.analysis.is_some()) {
             let _ = f.save(&self.paths.cache_dir.join(RADIO_FILE));
         }
@@ -1067,6 +1080,7 @@ impl App {
             Some(Overlay::Confirm { .. }) => self.confirm_key(key),
             Some(Overlay::PickPlaylist { .. }) => self.pick_key(key, action),
             Some(Overlay::Tags(_)) => self.tags_key(key),
+            Some(Overlay::SyncLyrics { .. }) => self.sync_key(key),
             None => false,
         }
     }
@@ -1225,6 +1239,77 @@ impl App {
                 .collect();
             let _ = tx.send(Done::Tags { saved: paths.len() - errors.len(), errors });
         });
+    }
+
+    /// Tap-to-sync: play from a few seconds before the first sung line (as shown now) and wait for
+    /// space at the moment each line starts (see `sync_key`).
+    fn open_lyrics_sync(&mut self) {
+        let Some((first, shown)) = self.lyrics.as_ref().filter(|l| l.synced).and_then(|l| {
+            let first = l.next_sung(0)?;
+            let t = l.lines[first].time?.as_millis() as i64;
+            Some((first, t + i64::from(l.offset_ms) + i64::from(self.lyrics_offset_ms)))
+        }) else {
+            let why = if self.lyrics.is_some() { "these lyrics have no timing to fix" } else { "no lyrics to sync" };
+            self.flash(why, MsgKind::Warn);
+            return;
+        };
+        let before = self.own_lyrics_offset();
+        let _ = self.exec(Command::Seek(SeekTarget::Absolute(Duration::from_millis((shown - 5000).max(0) as u64))));
+        if self.play_state() == PlayState::Paused {
+            let _ = self.exec(Command::Play(None));
+        }
+        self.overlay = Some(Overlay::SyncLyrics { line: first, taps: Vec::new(), before });
+    }
+
+    /// Space: the shown line starts now; the lyrics move to the median of the taps so far and the
+    /// next line is shown (after the last one it's done). Enter keeps the timing, Esc puts back the
+    /// old one. Other keys (seeking back to catch a line) work as usual.
+    fn sync_key(&mut self, key: &KeyEvent) -> bool {
+        let Some(Overlay::SyncLyrics { line, before, .. }) = &self.overlay else { return false };
+        let (line, before) = (*line, *before);
+        match key.code {
+            KeyCode::Char(' ') => self.sync_tap(line),
+            KeyCode::Enter => {
+                self.overlay = None;
+                self.flash(format!("lyrics offset {:+} ms", self.own_lyrics_offset()), MsgKind::Ok);
+            }
+            KeyCode::Esc => {
+                self.overlay = None;
+                let _ = self.set_lyrics_offset(Level::Set(before as f32));
+                self.flash("lyrics timing unchanged", MsgKind::Info);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn sync_tap(&mut self, line: usize) {
+        let pos = self.position().as_millis() as i64;
+        let Some(ly) = &self.lyrics else { return };
+        let Some(t) = ly.lines.get(line).and_then(|l| l.time) else { return };
+        // the per-track offset that makes this line show now, on top of the file's and the config's
+        let own = pos - t.as_millis() as i64 - i64::from(ly.offset_ms) - i64::from(self.cfg.lyrics.offset_ms);
+        let next = ly.next_sung(line + 1);
+        let Some(Overlay::SyncLyrics { line, taps, .. }) = &mut self.overlay else { return };
+        taps.push(own);
+        let mut sorted = taps.clone();
+        sorted.sort_unstable();
+        let mid = sorted.len() / 2;
+        let median = if sorted.len() % 2 == 0 { (sorted[mid - 1] + sorted[mid]) / 2 } else { sorted[mid] };
+        if let Some(next) = next {
+            *line = next;
+        }
+        let _ = self.set_lyrics_offset(Level::Set(median as f32));
+        if next.is_none() {
+            self.overlay = None;
+            self.flash(format!("lyrics synced: {median:+} ms"), MsgKind::Ok);
+        }
+    }
+
+    /// The playing track's own lyrics offset (what `(` `)` and syncing change), ms.
+    fn own_lyrics_offset(&self) -> i32 {
+        let path = self.now_playing().map(|t| t.path.to_string_lossy().into_owned());
+        path.and_then(|p| self.state.session.lyrics_offsets.get(&p).copied()).unwrap_or(0)
     }
 
     /// Look up `track`'s lyrics on lrclib.net in the background (see `drain_done`).
@@ -2100,6 +2185,7 @@ impl App {
                 let tracks = self.selection();
                 self.open_tag_form(tracks);
             }
+            Action::SyncLyrics => self.open_lyrics_sync(),
             Action::FetchLyrics => match self.now_playing().cloned() {
                 Some(track) => {
                     self.look_up_lyrics(&track, true);
@@ -3434,6 +3520,29 @@ impl App {
 
     /// Keep the system Now Playing panel in step: on a new track or play state, and after a seek
     /// (the position straying from where the panel's own clock has it).
+    /// The playing track's cover (else its placeholder) as a JPEG in the cache folder, once it has
+    /// loaded: the Now Playing panel takes covers as file URLs, and covers are often embedded.
+    fn export_media_cover(&mut self) {
+        if self.media.is_none() {
+            return;
+        }
+        let Some(track) = self.art.loaded_track().map(PathBuf::from) else { return };
+        if self.media_cover.as_ref().is_some_and(|(t, _)| *t == track) {
+            return;
+        }
+        if let Some(old) = self.media_cover.take().and_then(|(_, file)| file) {
+            let _ = std::fs::remove_file(old);
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        track.hash(&mut h);
+        // a name per track: the panel loads the file after we hand it over, maybe after the next one
+        let file = self.paths.cache_dir.join(format!("now-playing-{:016x}.jpg", h.finish()));
+        let saved = self.art.cover_or_placeholder(512, &self.theme).save_with_format(&file, image::ImageFormat::Jpeg).is_ok();
+        self.media_cover = Some((track, saved.then_some(file)));
+        self.media_sent = None; // publish again, with the cover
+    }
+
     fn sync_media(&mut self) {
         if self.media.is_none() {
             return;
@@ -3449,8 +3558,11 @@ impl App {
         self.media_sent = Some((id, state, pos, Instant::now()));
         let track = self.now_playing().filter(|_| state != PlayState::Stopped).map(|t| (t.title.clone(), t.artist.clone(), t.album.clone()));
         let duration = self.duration();
+        let playing = self.now_playing().map(|t| t.path.clone());
+        let cover = self.media_cover.as_ref().filter(|(t, _)| Some(t) == playing.as_ref()).and_then(|(_, file)| file.clone());
         if let Some(media) = self.media.as_mut() {
-            media.publish(track.as_ref().map(|(t, a, al)| (t.as_str(), a.as_str(), al.as_str())), state == PlayState::Paused, pos, duration);
+            let track = track.as_ref().map(|(t, a, al)| (t.as_str(), a.as_str(), al.as_str()));
+            media.publish(track, state == PlayState::Paused, pos, duration, cover.as_deref());
         }
     }
 
@@ -4991,6 +5103,57 @@ mod tests {
         b.state.session.current = Some(0);
         b.on_scan_done(Library::from_tracks(vec![fixture_dir().to_path_buf()], fake_tracks(4)));
         assert_eq!(b.paths_of(&b.queue.tracks), vec![outside], "the saved queue was dropped on restore");
+    }
+
+    #[test]
+    fn tap_to_sync_lyrics() {
+        let (engine, mut out) = Engine::new_detached();
+        let mut app = app_cfg(test_config(), 2, false);
+        app.engine = Some(engine);
+        app.queue.set(vec![0], Some(0));
+        app.play_queue_current(Duration::ZERO, false);
+        app.tick();
+        app.lyrics = Some(lyrics::parse_lrc("[00:01.00]one\n[00:01.50]♪\n[00:03.00]two\n[00:05.00]three"));
+        // the fixture is 8 kHz mono: a sample is 1/8 ms
+        let mut play_to = |app: &App, ms: u64| {
+            while app.position() < Duration::from_millis(ms) {
+                out.next();
+            }
+        };
+        let tap = |app: &mut App| app.handle_event(key(KeyCode::Char(' ')));
+        let line = |app: &App| match app.overlay {
+            Some(Overlay::SyncLyrics { line, .. }) => Some(line),
+            _ => None,
+        };
+
+        app.handle_action(Action::SyncLyrics);
+        assert_eq!(line(&app), Some(0));
+        play_to(&app, 1400);
+        tap(&mut app);
+        assert_eq!((line(&app), app.lyrics_offset_ms), (Some(2), 400), "the instrumental break is skipped");
+        play_to(&app, 3600);
+        tap(&mut app);
+        assert_eq!(app.lyrics_offset_ms, 500, "the median of the taps");
+        app.handle_event(key(KeyCode::Enter));
+        assert!(app.overlay.is_none());
+        assert_eq!(app.own_lyrics_offset(), 500);
+
+        // Esc puts the timing back; tapping the last line finishes
+        app.handle_action(Action::SyncLyrics);
+        play_to(&app, 2000);
+        tap(&mut app);
+        assert_eq!(app.lyrics_offset_ms, 1000);
+        app.handle_event(key(KeyCode::Esc));
+        assert_eq!((app.overlay.is_none(), app.lyrics_offset_ms), (true, 500));
+        app.overlay = Some(Overlay::SyncLyrics { line: 3, taps: Vec::new(), before: 500 });
+        play_to(&app, 5300);
+        tap(&mut app);
+        assert_eq!((app.overlay.is_none(), app.lyrics_offset_ms), (true, 300));
+        assert!(msg(&app).contains("synced"));
+
+        app.lyrics = None;
+        app.handle_action(Action::SyncLyrics);
+        assert!(app.overlay.is_none() && msg(&app).contains("no lyrics"));
     }
 
     #[test]

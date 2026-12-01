@@ -1,6 +1,7 @@
 //! OS media controls: hardware media keys and the system "Now Playing" panel (macOS Control
 //! Center / lock screen, MPRIS on Linux), via [`souvlaki`].
 
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -47,17 +48,31 @@ impl Media {
         self.rx.try_iter().collect()
     }
 
-    /// Publish the playing track (None = stopped).
-    pub fn publish(&mut self, track: Option<(&str, &str, &str)>, paused: bool, pos: Duration, duration: Option<Duration>) {
+    /// Publish the playing track (None = stopped), with its cover from an image file.
+    pub fn publish(&mut self, track: Option<(&str, &str, &str)>, paused: bool, pos: Duration, duration: Option<Duration>, cover: Option<&Path>) {
         let Some((title, artist, album)) = track else {
             let _ = self.controls.set_playback(MediaPlayback::Stopped);
             return;
         };
         let album = Some(album).filter(|a| !a.is_empty());
-        let _ = self.controls.set_metadata(MediaMetadata { title: Some(title), artist: Some(artist), album, duration, ..Default::default() });
+        let cover_url = cover.map(file_url);
+        let metadata = MediaMetadata { title: Some(title), artist: Some(artist), album, duration, cover_url: cover_url.as_deref() };
+        let _ = self.controls.set_metadata(metadata);
         let progress = Some(MediaPosition(pos));
         let _ = self.controls.set_playback(if paused { MediaPlayback::Paused { progress } } else { MediaPlayback::Playing { progress } });
     }
+}
+
+/// "file:///…" for `path`, percent-encoded but for unreserved characters and "/".
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for &b in path.as_os_str().as_encoded_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => url.push(b as char),
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
 }
 
 /// macOS delivers MPRemoteCommandCenter callbacks on the main run loop, which our event loop
@@ -76,3 +91,11 @@ fn pump_runloop() {
 
 #[cfg(not(target_os = "macos"))]
 fn pump_runloop() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_urls_are_percent_encoded() {
+        assert_eq!(super::file_url(std::path::Path::new("/Users/a b/ça.jpg")), "file:///Users/a%20b/%C3%A7a.jpg");
+    }
+}

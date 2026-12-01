@@ -256,6 +256,7 @@ fn hint_items(tab: Tab) -> Vec<(&'static [Action], &'static str)> {
             (&[Action::ToggleLyrics], "lyrics"),
             (&[Action::ToggleArt], "art"),
             (&[Action::FetchLyrics], "find lyrics"),
+            (&[Action::SyncLyrics], "sync lyrics"),
             (&[Action::LyricsOffsetDown, Action::LyricsOffsetUp], "lyrics offset"),
             (&[Action::ToggleFavorite], "favorite"),
         ],
@@ -509,6 +510,8 @@ mod tests {
                 mixed: vec![true, true, false, false, false, false, true],
                 focus: 2,
             }),
+            Overlay::SyncLyrics { line: 1, taps: vec![400], before: 0 },
+            Overlay::SyncLyrics { line: 0, taps: Vec::new(), before: -250 },
         ]
     }
 
@@ -520,7 +523,7 @@ mod tests {
             lines: ["first line", "", "夜に駆ける 二番目の行はとても長いので折り返されるはずです", "last"]
                 .iter()
                 .enumerate()
-                .map(|(i, t)| LyricLine { time: Some(Duration::from_secs(10 * i as u64)), text: t.to_string() })
+                .map(|(i, t)| LyricLine { time: Some(Duration::from_secs(10 * i as u64)), text: t.to_string(), words: Vec::new() })
                 .collect(),
             synced: true,
             source: "song.lrc".into(),
@@ -680,6 +683,27 @@ mod tests {
         let pick = app.hit.lists.iter().find(|l| l.target == ListTarget::PickPlaylist).expect("picker");
         assert_eq!(pick.len, 3);
         assert!(row(&term, pick.area.y).0.contains("New playlist"));
+    }
+
+    #[test]
+    fn now_playing_shows_up_next_and_the_album() {
+        let mut app = app(0);
+        // a real file and an engine without a device, so track 2 actually plays
+        let dir = crate::lyrics::tests::TempDir::new("ui-now-playing");
+        app.lib.tracks[2].path = dir.file("x.wav", crate::lyrics::tests::wav());
+        let (engine, _output) = crate::player::Engine::new_detached();
+        app.engine = Some(engine);
+        let t = app.lib.tracks[2].clone();
+        app.engine.as_mut().unwrap().load(&t, Duration::ZERO, true).expect("load");
+        assert_eq!(app.now_playing().map(|t| t.id), Some(2));
+        app.tab = Tab::NowPlaying;
+        app.show_lyrics = false;
+        let s = screen(&render(&mut app, 120, 50));
+        assert!(s.contains("Up next") && s.contains("6 tracks") && s.contains("Dynamite"), "{s}");
+        assert!(s.contains("track 3"), "{s}");
+        // no room: the visualizer keeps the rows, the details name the next track instead
+        let s = screen(&render(&mut app, 120, 30));
+        assert!(!s.contains("Up next") && s.contains("next  Dynamite"), "{s}");
     }
 
     #[test]

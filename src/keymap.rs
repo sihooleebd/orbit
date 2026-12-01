@@ -104,6 +104,7 @@ actions! {
     LyricsOffsetUp => "lyrics-offset-up", "View", "Lyrics later (+250 ms)";
     LyricsOffsetDown => "lyrics-offset-down", "View", "Lyrics earlier (-250 ms)";
     FetchLyrics => "fetch-lyrics", "View", "Look up the playing track's lyrics on lrclib.net (needs curl)";
+    SyncLyrics => "sync-lyrics", "View", "Fix the lyrics' timing by tapping space as lines start";
     CycleTheme => "cycle-theme", "View", "Next color theme";
     ToggleTimeDisplay => "toggle-time-display", "View", "Elapsed / remaining time";
     ToggleCompact => "toggle-compact", "View", "Compact layout";
@@ -204,6 +205,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     (")", "lyrics-offset-up"),
     ("(", "lyrics-offset-down"),
     ("L", "fetch-lyrics"),
+    ("Y", "sync-lyrics"),
     ("ctrl+t", "cycle-theme"),
     ("ctrl+e", "toggle-time-display"),
     ("ctrl+b", "toggle-compact"),

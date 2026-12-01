@@ -986,7 +986,8 @@ enabled = true
 #   Library     toggle-favorite add-to-playlist new-playlist rename-playlist save-queue cycle-sort
 #               reverse-sort cycle-browse-mode rescan download edit-tags
 #   View        cycle-visualizer toggle-lyrics toggle-art lyrics-offset-up lyrics-offset-down
-#               fetch-lyrics cycle-theme toggle-time-display toggle-compact toggle-mini-visualizer
+#               fetch-lyrics sync-lyrics cycle-theme toggle-time-display toggle-compact
+#               toggle-mini-visualizer
 #   Equalizer   eq-toggle eq-next-preset eq-prev-preset eq-reset
 #
 # Commands (also for the : command line and `orbit ctl`; quote names with spaces):

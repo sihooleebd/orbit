@@ -24,8 +24,9 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - A-B loop, sleep timer, speed 0.25×–4×
   - volume up to 150 %, ReplayGain, short fades on pause and resume
 - **10-band equalizer**: 14 presets plus custom curves. Changes apply live, without glitches.
-- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with a thumbnail in the player bar; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
-- **Lyrics**: synced `.lrc` lyrics highlight along with the song, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net). Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
+- **Now Playing**: big album art next to the details (format, plays and skips, track N of M, when it was added and last played), the lyrics, an **Up next** list with covers, and the visualizer.
+- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with thumbnails in the player bar and Up next; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
+- **Lyrics**: synced `.lrc` lyrics highlight along with the song, **word by word like karaoke** when they have word timings, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net), word timings included where it has them. Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
 - **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
   - play next, enqueue, reorder, save the queue as a playlist
@@ -38,7 +39,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - 5 border styles, 5 progress-bar styles, 13 table columns, a compact mode
   - every key can be remapped, including to `:commands`
   - the config reloads live
-- **Control from anywhere**: hardware media keys and the system Now Playing panel (Control Center, MPRIS), plus `orbit ctl next` and `orbit ctl status "{artist} - {title}"` for hotkeys and status bars. Desktop notifications, terminal title, mouse support, and session restore (queue, position, EQ, modes).
+- **Control from anywhere**: hardware media keys and the system Now Playing panel with the cover (Control Center and the lock screen, MPRIS on Linux), plus `orbit ctl next` and `orbit ctl status "{artist} - {title}"` for hotkeys and status bars. Desktop notifications, terminal title, mouse support, and session restore (queue, position, EQ, modes).
 
 ## Install
 
@@ -51,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.0
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.1
 ```
 
 Or from a local clone (re-run to update):
@@ -154,7 +155,8 @@ These are the defaults. Change any of them in `[keys]`; `orbit keys` lists your 
 | `d` · `K` `J` · `D` · `X` | remove · move up / down · clear queue · shuffle the queue in place |
 | `f` · `P` · `N` · `R` · `W` | favorite · add to playlist · new playlist · rename · save queue as playlist |
 | `t` `T` · `b` · `U` · `w` · `e` | sort / reverse · browse mode · rescan · download · edit tags |
-| `v` · `y` · `L` · `c` · `(` `)` | visualizer style · lyrics · look up lyrics online · album art · lyrics timing ∓250 ms |
+| `v` · `y` · `L` · `c` | visualizer style · lyrics · look up lyrics online · album art |
+| `(` `)` · `Y` | lyrics timing ∓250 ms · sync the lyrics by tapping along |
 | `E` · `ctrl+n` `ctrl+p` | EQ on/off · next / previous preset (in the EQ tab: `h` `l` pick a band, `j` `k` adjust it) |
 | `ctrl+t` · `ctrl+e` · `ctrl+b` · `ctrl+v` | next theme · elapsed/remaining time · compact layout · mini visualizer |
 | `ctrl+r` · `ctrl+l` | reload config · redraw |
@@ -294,7 +296,7 @@ orbit looks for lyrics in this order:
 
 When none are found, `L` looks the playing track up on [lrclib.net](https://lrclib.net) and saves the result as `Song.lrc` next to the file. Apart from downloads, this is the only thing orbit does online, and it sends just the artist, title, album and length. Set `online = true` under `[lyrics]` to look up every track that has no lyrics automatically.
 
-Synced lyrics follow playback, and `(` `)` shift the timing for the current track (orbit remembers the offset). Lines that share a timestamp, such as a line and its translation, highlight together.
+Synced lyrics follow playback, and `(` `)` shift the timing for the current track (orbit remembers the offset). Or press `Y` and tap `space` the moment each line starts: orbit jumps to just before the first line, moves the lyrics to match your taps, and `enter` keeps the result. Lines that share a timestamp, such as a line and its translation, highlight together. With word timings (enhanced LRC, `[00:12.00]<00:12.00>Never <00:12.40>gonna …`, or karaoke-style SYLT frames) the current line fills in as it's sung.
 
 Album art comes from the file's embedded picture (front cover preferred), else from an image in the song's folder: one named after the track (as yt-dlp saves thumbnails), after the album, or `cover`, `folder`, `front`, `album`, `artwork` (`.jpg`, `.png`, `.webp`, …). Subfolders like `Covers/` and the album folder above `CD1/` are checked too. Black bars around video thumbnails are trimmed.
 

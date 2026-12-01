@@ -31,6 +31,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hit: &mut Hit) {
         Some(Overlay::Prompt { .. }) => prompt(f, app, area, hit),
         Some(Overlay::Confirm { .. }) => confirm(f.buffer_mut(), app, area, hit),
         Some(Overlay::Tags(_)) => tags(f, app, area, hit),
+        Some(Overlay::SyncLyrics { .. }) => sync_lyrics(f.buffer_mut(), app, area, hit),
     }
 }
 
@@ -478,5 +479,37 @@ fn tags(f: &mut Frame, app: &App, area: Rect, hit: &mut Hit) {
         } else {
             buf.set_stringn(field.x, y, truncate(&input.text, field.width as usize), field.width as usize, fg);
         }
+    }
+}
+
+/// Tap-to-sync: the line to tap for, the one after it, and where the taps put the timing.
+fn sync_lyrics(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
+    let (Some(Overlay::SyncLyrics { line, taps, before }), Some(ly)) = (&app.overlay, &app.lyrics) else { return };
+    let dim = widgets::dim(app);
+    let rect = centered(area, area.width.saturating_sub(4).clamp(area.width.min(30), 64), 7 + 2);
+    let right = match taps.len() {
+        0 => vec![Span::styled(format!("now {:+} ms", before), dim)],
+        n => vec![Span::styled(format!("{:+} ms from {}", app.lyrics_offset_ms - app.cfg.lyrics.offset_ms, plural(n, "tap")), widgets::accent(app))],
+    };
+    let bottom = vec![Span::styled("space tap · enter keep · esc undo", dim)];
+    let block = frame(app, rect, vec![Span::raw("Sync lyrics")], right, bottom);
+    let inner = block.inner(rect);
+    show(buf, block, rect);
+    hit.overlay = Some(rect);
+    let w = inner.width as usize;
+    let mut put = |dy: u16, s: &str, style: Style| {
+        if dy < inner.height {
+            let s = truncate(s, w);
+            buf.set_stringn(inner.x + inner.width.saturating_sub(width(&s) as u16) / 2, inner.y + dy, &s, w, style);
+        }
+    };
+    put(1, "Press space the moment this line starts", dim);
+    let text = |i: usize| ly.lines.get(i).map_or("", |l| l.text.as_str());
+    put(3, text(*line), widgets::accent(app).add_modifier(Modifier::BOLD));
+    if let Some(next) = ly.next_sung(line + 1) {
+        put(4, text(next), dim);
+    }
+    if let Some(k) = first_key(app, Action::SeekBackward).filter(|_| taps.is_empty()) {
+        put(6, &format!("missed it? {k} goes back a few seconds"), dim);
     }
 }

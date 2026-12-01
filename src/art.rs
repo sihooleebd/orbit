@@ -5,7 +5,8 @@
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::io::{BufRead, Cursor, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageReader, Limits, Rgb, RgbImage, Rgba, RgbaImage};
@@ -36,6 +37,9 @@ const COVER_NAMES: [&str; 6] = ["cover", "folder", "front", "album", "artwork", 
 const ART_DIRS: [&str; 7] = ["covers", "cover", "artwork", "art", "scans", "images", "pictures"];
 /// Transparent covers are flattened onto this.
 const MATTE: [u32; 3] = [24, 24, 28];
+/// Thumbnails kept (the least recently drawn go first) and their size, in pixels per side.
+const MAX_THUMBS: usize = 48;
+const THUMB_SIDE: u32 = 128;
 
 /// Embedded front cover (else any embedded picture), else cover/folder/front/album.{jpg,jpeg,png,webp}
 /// in the track's folder (case-insensitive). Decoded to RGB.
@@ -327,12 +331,31 @@ pub struct ArtCache {
     picker: Option<Picker>,
     /// The sizes last drawn with it, newest last: the Now Playing art and the player bar's.
     graphics: Vec<Graphic>,
+    /// Small covers of other tracks (Up next), by path (see `render_thumb`).
+    thumbs: HashMap<PathBuf, Thumb>,
+    thumb_loads: Option<(Sender<ThumbLoaded>, Receiver<ThumbLoaded>)>,
+    /// Counts thumbnail draws, to tell which ones were drawn longest ago.
+    thumb_clock: u64,
 }
+
+/// A thumbnail's track and its cover, from the thread that loaded it.
+type ThumbLoaded = (PathBuf, Option<RgbImage>);
+
+/// A small cover for a list row.
+struct Thumb {
+    /// None while it loads, then the cover (None: the track has none, the placeholder shows).
+    cover: Option<Option<RgbImage>>,
+    seed: String,
+    graphic: Option<Graphic>,
+    drawn: u64,
+}
+
+/// Its pixel size, the background it was padded with and (placeholders only) its accent.
+type GraphicKey = (u32, u32, Color, Option<Color>);
 
 /// The art encoded for a graphics protocol at one size.
 struct Graphic {
-    /// Its pixel size, the background it was padded with and (placeholders only) its accent.
-    key: (u32, u32, Color, Option<Color>),
+    key: GraphicKey,
     proto: Protocol,
     /// The first cell as first drawn. With kitty it carries the image itself, which ratatui-image
     /// hands out only once; putting it back on every draw makes the terminal get the image again
@@ -392,15 +415,32 @@ impl ArtCache {
         }
     }
 
-    /// Take the cover decoded since `set_track`. True when it just arrived: redraw.
+    /// Take the cover decoded since `set_track`, and thumbnails loaded since they were first drawn.
+    /// True when something arrived: redraw.
     pub fn poll(&mut self) -> bool {
-        let Some((cover, dominant)) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+        let mut thumbs = false;
+        while let Some((path, cover)) = self.thumb_loads.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
+            if let Some(t) = self.thumbs.get_mut(&path) {
+                (t.cover, t.graphic, thumbs) = (Some(cover), None, true);
+            }
+        }
+        let Some((cover, dominant)) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return thumbs };
         self.loading = None;
         self.cover = cover;
         self.dominant = dominant;
         self.scaled = None;
         self.graphics.clear();
         true
+    }
+
+    /// The track whose cover (or lack of one) has loaded; None while it loads.
+    pub fn loaded_track(&self) -> Option<&Path> {
+        self.path.as_deref().filter(|_| self.loading.is_none())
+    }
+
+    /// The cover, else the track's placeholder, `side` pixels square.
+    pub fn cover_or_placeholder(&self, side: u32, theme: &Theme) -> RgbImage {
+        self.cover.clone().unwrap_or_else(|| placeholder(&self.seed, side, side, theme))
     }
 
     #[cfg_attr(not(test), allow(dead_code))] // public helper; used by the tests
@@ -461,35 +501,57 @@ impl ArtCache {
         if area.width < 4 || area.height < 2 {
             return;
         }
-        let font = picker.font_size();
-        let (cw, ch) = (u32::from(area.width) * u32::from(font.width), u32::from(area.height) * u32::from(font.height));
-        let key = (cw, ch, theme.bg, self.cover.is_none().then_some(theme.accent));
-        let cached = self.graphics.iter().position(|g| g.key == key);
-        if cached.is_none() {
-            let (w, h) = fit(self.cover.as_ref().map_or((1, 1), |c| c.dimensions()), (cw, ch));
-            let art = match &self.cover {
-                Some(cover) => imageops::resize(cover, w, h, FilterType::CatmullRom),
-                None => placeholder(&self.seed, w, h, theme),
-            };
-            let pad = match theme.bg {
-                Color::Rgb(r, g, b) => Rgba([r, g, b, 255]),
-                _ => Rgba([0; 4]),
-            };
-            let mut canvas = RgbaImage::from_pixel(cw, ch, pad);
-            imageops::overlay(&mut canvas, &DynamicImage::from(art).into_rgba8(), i64::from((cw - w) / 2), i64::from((ch - h) / 2));
-            let Ok(proto) = picker.new_protocol(canvas.into(), area.as_size(), Resize::Fit(None)) else { return };
-            if self.graphics.len() >= 2 {
-                self.graphics.remove(0);
+        let key = graphic_key(picker, area, theme, self.cover.is_none());
+        let i = match self.graphics.iter().position(|g| g.key == key) {
+            Some(i) => i,
+            None => {
+                let Some(g) = encode(picker, key, self.cover.as_ref(), &self.seed, area, theme) else { return };
+                if self.graphics.len() >= 2 {
+                    self.graphics.remove(0);
+                }
+                self.graphics.push(g);
+                self.graphics.len() - 1
             }
-            self.graphics.push(Graphic { key, proto, first: None });
+        };
+        draw_graphic(&mut self.graphics[i], area, buf);
+    }
+
+    /// `track`'s cover, small, for a list row: with a graphics protocol only (nothing in half
+    /// blocks, where a few cells would be a smudge). It loads in the background the first time
+    /// (blank until `poll` has it) and stays cached.
+    pub fn render_thumb(&mut self, track: &Track, area: Rect, buf: &mut Buffer, theme: &Theme) {
+        let Some(picker) = &self.picker else { return };
+        let area = area.intersection(buf.area);
+        if area.width < 2 || area.height < 1 {
+            return;
         }
-        let i = cached.unwrap_or(self.graphics.len().saturating_sub(1));
-        let Some(g) = self.graphics.get_mut(i) else { return };
-        Image::new(&g.proto).render(area, buf);
-        let cell = &mut buf[(area.x, area.y)];
-        match &g.first {
-            Some(first) => drop(cell.set_symbol(first)),
-            None => g.first = Some(cell.symbol().to_string()),
+        self.thumb_clock += 1;
+        if !self.thumbs.contains_key(&track.path) {
+            if self.thumbs.len() >= MAX_THUMBS {
+                let oldest = self.thumbs.iter().min_by_key(|(_, t)| t.drawn).map(|(p, _)| p.clone());
+                oldest.map(|p| self.thumbs.remove(&p));
+            }
+            let (tx, _) = self.thumb_loads.get_or_insert_with(mpsc::channel);
+            let (tx, owned) = (tx.clone(), track.clone());
+            let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
+                let cover = load_cover(&owned).map(|c| {
+                    let (w, h) = fit(c.dimensions(), (THUMB_SIDE, THUMB_SIDE));
+                    if (w, h) < c.dimensions() { imageops::resize(&c, w, h, FilterType::Triangle) } else { c }
+                });
+                let _ = tx.send((owned.path, cover));
+            });
+            let seed = format!("{}{}", track.album, track.artist);
+            self.thumbs.insert(track.path.clone(), Thumb { cover: None, seed, graphic: None, drawn: 0 });
+        }
+        let Some(thumb) = self.thumbs.get_mut(&track.path) else { return };
+        thumb.drawn = self.thumb_clock;
+        let Some(cover) = &thumb.cover else { return };
+        let key = graphic_key(picker, area, theme, cover.is_none());
+        if thumb.graphic.as_ref().is_none_or(|g| g.key != key) {
+            thumb.graphic = encode(picker, key, cover.as_ref(), &thumb.seed, area, theme);
+        }
+        if let Some(g) = &mut thumb.graphic {
+            draw_graphic(g, area, buf);
         }
     }
 
@@ -516,6 +578,40 @@ impl ArtCache {
     /// Computed once per track; None without a cover or for a grayscale one.
     pub fn dominant_color(&self) -> Option<Color> {
         self.dominant
+    }
+}
+
+fn graphic_key(picker: &Picker, area: Rect, theme: &Theme, placeholder: bool) -> GraphicKey {
+    let font = picker.font_size();
+    let (cw, ch) = (u32::from(area.width) * u32::from(font.width), u32::from(area.height) * u32::from(font.height));
+    (cw, ch, theme.bg, placeholder.then_some(theme.accent))
+}
+
+/// The cover (else the placeholder for `seed`) fitted into all of `area` at the font's pixel size,
+/// centered to the pixel and padded with the theme's background (transparent when unknown).
+fn encode(picker: &Picker, key: GraphicKey, cover: Option<&RgbImage>, seed: &str, area: Rect, theme: &Theme) -> Option<Graphic> {
+    let (cw, ch, ..) = key;
+    let (w, h) = fit(cover.map_or((1, 1), |c| c.dimensions()), (cw, ch));
+    let art = match cover {
+        Some(cover) => imageops::resize(cover, w, h, FilterType::CatmullRom),
+        None => placeholder(seed, w, h, theme),
+    };
+    let pad = match theme.bg {
+        Color::Rgb(r, g, b) => Rgba([r, g, b, 255]),
+        _ => Rgba([0; 4]),
+    };
+    let mut canvas = RgbaImage::from_pixel(cw, ch, pad);
+    imageops::overlay(&mut canvas, &DynamicImage::from(art).into_rgba8(), i64::from((cw - w) / 2), i64::from((ch - h) / 2));
+    let proto = picker.new_protocol(canvas.into(), area.as_size(), Resize::Fit(None)).ok()?;
+    Some(Graphic { key, proto, first: None })
+}
+
+fn draw_graphic(g: &mut Graphic, area: Rect, buf: &mut Buffer) {
+    Image::new(&g.proto).render(area, buf);
+    let cell = &mut buf[(area.x, area.y)];
+    match &g.first {
+        Some(first) => drop(cell.set_symbol(first)),
+        None => g.first = Some(cell.symbol().to_string()),
     }
 }
 
