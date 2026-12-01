@@ -15,6 +15,8 @@ use crate::dsp::{EQ_FREQS, EQ_MAX_DB, EQ_PRESETS, eq_response_db};
 use crate::keymap::Action;
 
 pub fn draw(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
+    // the presets column is too narrow to hold the Up next popup: the whole tab makes room
+    let area = super::dock_peek(app, area, hit);
     if area.width >= 96 {
         let gap = u16::from(widgets::borders(app).is_none());
         let [main, side] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(gap).areas(area);

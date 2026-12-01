@@ -352,6 +352,8 @@ pub struct Hit {
     pub help_max: Option<usize>,
     /// The player bar (popups open next to it).
     pub bar: Rect,
+    /// Where the tab left room for the Up next popup (see `ui::dock_peek`).
+    pub peek: Option<Rect>,
 }
 
 /// What a left-button drag adjusts (set on press, cleared on release).

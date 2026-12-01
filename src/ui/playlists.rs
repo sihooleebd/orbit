@@ -29,6 +29,11 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
         let [l, t] = Layout::horizontal([Constraint::Length(w), Constraint::Fill(1)]).spacing(gap).areas(area);
         (Some(l), Some(t))
     };
+    // the rightmost column makes room for the Up next popup
+    let (lists, tracks) = match tracks {
+        Some(t) => (lists, Some(super::dock_peek(app, t, hit))),
+        None => (lists.map(|l| super::dock_peek(app, l, hit)), None),
+    };
     let entries = app.playlist_entries();
     if let Some(rect) = lists {
         entry_list(f, app, rect, &entries, pane == PlPane::Lists, hit);

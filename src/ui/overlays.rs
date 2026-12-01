@@ -515,19 +515,25 @@ fn sync_lyrics(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
     }
 }
 
-/// Up next in a popup over the right end of the player bar (under it when the bar is at the top).
+/// Up next next to the player bar: in the room the tab left for it (see `ui::dock_peek`), else (a
+/// tab too short to make room) floating over the bar's right end.
 fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit: &mut Hit) {
-    let bar = hit.bar;
-    let per_track = if app.art.has_graphics() { 2 } else { 1 };
-    let shown = app.queue.up_next(app.queue.len()).len().clamp(1, 8) as u16;
-    let above = bar.y > area.y;
-    let room = if above { bar.y.saturating_sub(area.y + 1) } else { area.bottom().saturating_sub(bar.bottom() + 1) };
-    let (w, h) = (area.width.saturating_sub(2).min(56), (shown * per_track + 2).min(room));
-    if w < 24 || h < 3 {
-        return;
-    }
-    let y = if above { bar.y - h } else { bar.bottom() };
-    let rect = Rect::new(bar.right().max(area.x + w).saturating_sub(w), y, w, h);
+    let rect = match hit.peek {
+        Some(rect) => rect,
+        None => {
+            let bar = hit.bar;
+            let per_track = if app.art.has_graphics() { 2 } else { 1 };
+            let shown = app.queue.up_next(app.queue.len()).len().clamp(1, 8) as u16;
+            let above = bar.y > area.y;
+            let room = if above { bar.y.saturating_sub(area.y + 1) } else { area.bottom().saturating_sub(bar.bottom() + 1) };
+            let (w, h) = (area.width.saturating_sub(2).min(56), (shown * per_track + 2).min(room));
+            if w < 24 || h < 3 {
+                return;
+            }
+            let y = if above { bar.y - h } else { bar.bottom() };
+            Rect::new(bar.right().max(area.x + w).saturating_sub(w), y, w, h)
+        }
+    };
     Clear.render(rect, buf);
     buf.set_style(rect, Style::new().fg(app.theme.fg).bg(app.theme.bg));
     for (cell, id) in super::now_playing::up_next(buf, app, rect, Some(selected)) {

@@ -314,7 +314,8 @@ pub(super) fn up_next(buf: &mut Buffer, app: &App, rect: Rect, selected: Option<
     let (th, dim) = (&app.theme, widgets::dim(app));
     let left: Duration = upcoming.iter().map(|t| t.duration).sum();
     let right = vec![Span::styled(format!("{} · {} left", plural(upcoming.len(), "track"), fmt_duration(left)), dim)];
-    let block = widgets::titles(widgets::panel(app, false), vec![Span::raw(format!("{} Up next", app.icons.queue))], right, rect.width);
+    // as a popup (with a selection) it has the focus
+    let block = widgets::titles(widgets::panel(app, selected.is_some()), vec![Span::raw(format!("{} Up next", app.icons.queue))], right, rect.width);
     let inner = block.inner(rect);
     block.render(rect, buf);
     let covers = app.art.has_graphics();

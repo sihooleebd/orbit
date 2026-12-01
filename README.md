@@ -52,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.3
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.4
 ```
 
 Or from a local clone (re-run to update):

@@ -24,6 +24,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     } else {
         vec![area]
     };
+    let mut rects = rects;
+    if let Some(last) = rects.last_mut() {
+        *last = super::dock_peek(app, *last, hit);
+    }
     let mut rects = rects.into_iter();
     if browse_col {
         browse(f.buffer_mut(), app, rects.next().unwrap_or(area), hit);

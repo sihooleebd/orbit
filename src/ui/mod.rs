@@ -24,7 +24,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use crate::app::{App, Hit, MsgKind, Sleep, Tab};
+use crate::app::{App, Hit, MsgKind, Overlay, Sleep, Tab};
 use crate::config::BarPosition;
 use crate::keymap::Action;
 use crate::library::fmt_duration;
@@ -78,6 +78,28 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app.vis_bands = n;
     }
     app.hit = hit;
+}
+
+/// Room for the Up next popup when it's open: `column`, the tab's rightmost, gives up rows at its
+/// end next to the player bar, so the popup docks there at its width instead of covering what's in
+/// it. Returns what's left of the column (all of it when the popup is closed or doesn't fit).
+pub fn dock_peek(app: &App, column: Rect, hit: &mut Hit) -> Rect {
+    if !matches!(app.overlay, Some(Overlay::UpNext { .. })) {
+        return column;
+    }
+    let per_track = if app.art.has_graphics() { 2 } else { 1 };
+    let shown = app.queue.up_next(app.queue.len()).len().clamp(1, 8) as u16;
+    let h = (shown * per_track + 2).min(column.height.saturating_sub(5));
+    if h < 3 {
+        return column;
+    }
+    let rest = column.height - h;
+    let (peek, left) = match app.cfg.ui.player_bar {
+        BarPosition::Top => (Rect { height: h, ..column }, Rect { y: column.y + h, height: rest, ..column }),
+        BarPosition::Bottom => (Rect { y: column.y + rest, height: h, ..column }, Rect { height: rest, ..column }),
+    };
+    hit.peek = Some(peek);
+    left
 }
 
 /// A w×h rect centered in `area` (clamped to it).
@@ -681,6 +703,27 @@ mod tests {
         let pick = app.hit.lists.iter().find(|l| l.target == ListTarget::PickPlaylist).expect("picker");
         assert_eq!(pick.len, 3);
         assert!(row(&term, pick.area.y).0.contains("New playlist"));
+    }
+
+    #[test]
+    fn up_next_popup_docks_under_the_last_column() {
+        let mut app = app(30);
+        app.tab = Tab::Library;
+        app.overlay = Some(Overlay::UpNext { selected: 0 });
+        let term = render(&mut app, 110, 32);
+        let peek = app.hit.peek.expect("room was made");
+        fn list(app: &App, t: ListTarget) -> Rect {
+            app.hit.lists.iter().find(|l| l.target == t).map(|l| l.area).unwrap()
+        }
+        assert!(list(&app, ListTarget::LibTracks).bottom() < peek.y, "the track list ends above it");
+        assert!(list(&app, ListTarget::LibGroups).bottom() > peek.y, "the browse column keeps its height");
+        assert_eq!((peek.bottom(), peek.right()), (app.hit.bar.y, app.hit.bar.right()), "on the bar's right end");
+        assert_eq!(app.hit.overlay, Some(peek));
+        assert!(row(&term, peek.y).0.contains("Up next"));
+        // closed: the track list has its rows back
+        app.overlay = None;
+        render(&mut app, 110, 32);
+        assert!(app.hit.peek.is_none() && list(&app, ListTarget::LibTracks).bottom() > peek.y);
     }
 
     #[test]
