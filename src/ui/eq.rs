@@ -12,7 +12,6 @@ use super::widgets::{self, Sel, put};
 use crate::app::{App, Hit};
 use crate::config::EqSettings;
 use crate::dsp::{EQ_FREQS, EQ_MAX_DB, EQ_PRESETS, eq_response_db};
-use crate::keymap::Action;
 
 pub fn draw(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
     // the presets column is too narrow to hold the Up next popup: the whole tab makes room
@@ -70,9 +69,8 @@ fn sliders(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
         return;
     }
 
-    let hints_h = u16::from(inner.height >= 9);
     let pad_top = u16::from(inner.height >= 13);
-    let mut track_h = inner.height - 2 - hints_h - pad_top;
+    let mut track_h = inner.height - 2 - pad_top;
     if track_h.is_multiple_of(2) {
         track_h -= 1; // odd, so 0 dB has a row of its own
     }
@@ -196,18 +194,6 @@ fn sliders(buf: &mut Buffer, app: &App, rect: Rect, hit: &mut Hit) {
             centered_text(buf, col_x, values_y, col_w, &fmt_db(v, col_w >= 6), value_style);
         }
         hit.eq_sliders.push((Rect::new(col_x, track_y, col_w, track_h), k));
-    }
-
-    if hints_h > 0 {
-        let items: [(&[Action], &str); 5] = [
-            (&[Action::Left, Action::Right], "band"),
-            (&[Action::Up, Action::Down], "gain"),
-            (&[Action::EqToggle], "on/off"),
-            (&[Action::EqPrevPreset, Action::EqNextPreset], "preset"),
-            (&[Action::EqReset], "flatten"),
-        ];
-        let spans = widgets::hints(app, &items, inner.width as usize);
-        widgets::line(buf, inner.x, inner.bottom() - 1, spans, inner.width);
     }
 }
 

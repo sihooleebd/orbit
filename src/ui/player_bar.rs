@@ -90,13 +90,19 @@ pub fn draw(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) -> Optio
         for (icon, action) in buttons {
             let bw = width(icon) as u16;
             let open = action == Action::QueuePeek && matches!(app.overlay, Some(Overlay::UpNext { .. }));
+            // the queue is on screen in these tabs: its button stays in place, disabled
+            let off = action == Action::QueuePeek && matches!(app.tab, Tab::Queue | Tab::NowPlaying);
             let style = if action == Action::TogglePause || open {
                 widgets::accent(app).add_modifier(Modifier::BOLD)
+            } else if off {
+                widgets::dim(app)
             } else {
                 Style::new().fg(app.theme.fg)
             };
             put(buf, x, top, icon, style);
-            hit.buttons.push((Rect::new(x, top, bw, 1), action));
+            if !off {
+                hit.buttons.push((Rect::new(x, top, bw, 1), action));
+            }
             x += bw + 2;
         }
     }
@@ -129,15 +135,11 @@ fn one_line(buf: &mut Buffer, app: &App, area: Rect, hit: &mut Hit) {
     widgets::line(buf, vx, area.y, volume, vw);
 }
 
-/// Transport buttons, then (where the queue isn't on screen) the one opening the Up next popup.
-fn buttons(app: &App) -> Vec<(&'static str, Action)> {
+/// Transport buttons, then the one opening the Up next popup.
+fn buttons(app: &App) -> [(&'static str, Action); 4] {
     let i = &app.icons;
     let pp = if app.play_state() == PlayState::Playing { i.pause } else { i.play };
-    let mut v = vec![(i.prev, Action::Prev), (pp, Action::TogglePause), (i.next, Action::Next)];
-    if !matches!(app.tab, Tab::Queue | Tab::NowPlaying) {
-        v.push((i.queue, Action::QueuePeek));
-    }
-    v
+    [(i.prev, Action::Prev), (pp, Action::TogglePause), (i.next, Action::Next), (i.queue, Action::QueuePeek)]
 }
 
 /// State icon, then "Title — Artist · Album" scrolling as a marquee when it doesn't fit.
@@ -168,7 +170,7 @@ fn title_spans(app: &App, w: usize) -> Vec<Span<'static>> {
         None => {
             let mut v = vec![Span::styled("Nothing playing", widgets::dim(app))];
             if let Some(k) = app.keymap.keys_for(Action::Select).into_iter().next() {
-                v.push(Span::styled(format!("  ·  {k} on a track to play"), widgets::dim(app)));
+                v.push(Span::styled(format!(" · {k} to play"), widgets::dim(app)));
             }
             v
         }

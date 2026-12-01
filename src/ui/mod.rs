@@ -87,9 +87,7 @@ pub fn dock_peek(app: &App, column: Rect, hit: &mut Hit) -> Rect {
     if !matches!(app.overlay, Some(Overlay::UpNext { .. })) {
         return column;
     }
-    let per_track = if app.art.has_graphics() { 2 } else { 1 };
-    let shown = app.queue.up_next(app.queue.len()).len().clamp(1, 8) as u16;
-    let h = (shown * per_track + 2).min(column.height.saturating_sub(5));
+    let h = now_playing::up_next_height(app, 8).min(column.height.saturating_sub(5));
     if h < 3 {
         return column;
     }
@@ -724,6 +722,28 @@ mod tests {
         app.overlay = None;
         render(&mut app, 110, 32);
         assert!(app.hit.peek.is_none() && list(&app, ListTarget::LibTracks).bottom() > peek.y);
+    }
+
+    #[test]
+    fn queue_shows_covers_on_image_terminals() {
+        let mut app = app(0);
+        app.tab = Tab::Queue;
+        let cover_cell = |app: &App, term: &Terminal<TestBackend>| {
+            let body = app.hit.lists.iter().find(|l| l.target == ListTarget::Queue).expect("queue").area;
+            term.backend().buffer()[(body.x + 2, body.y)].symbol().to_string()
+        };
+        let term = render(&mut app, 100, 24);
+        assert!(!cover_cell(&app, &term).contains('\u{10EEEE}'), "half blocks: no cover column");
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        app.art.use_graphics(picker);
+        render(&mut app, 100, 24); // the covers start loading
+        for _ in 0..100 {
+            app.art.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let term = render(&mut app, 100, 24);
+        assert!(cover_cell(&app, &term).contains('\u{10EEEE}'), "a kitty image placeholder");
     }
 
     #[test]

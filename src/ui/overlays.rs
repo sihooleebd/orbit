@@ -9,7 +9,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Widget};
 
 use super::centered;
-use super::library::count;
 use super::text::{fit, fit_spans, highlight, home_relative, slice_spans, spans_width, truncate, truncate_spans, truncate_start, width, wrap};
 use super::widgets::{self, Sel};
 use crate::app::{App, Hit, Input, ListHit, ListTarget, Overlay, SYNC_COUNTDOWN, SYNC_TAPS};
@@ -240,7 +239,7 @@ fn search(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     let right = match (input.text.trim().is_empty(), len) {
         (true, _) => Vec::new(),
         (false, 0) => vec![Span::styled("no matches", Style::new().fg(app.theme.warn))],
-        (false, n) => vec![Span::styled(count(n, "result"), dim)],
+        (false, n) => vec![Span::styled(plural(n, "result"), dim)],
     };
     let bottom = vec![Span::styled("↑↓ select · enter play · esc close", dim)];
     let buf = f.buffer_mut();
@@ -360,7 +359,7 @@ fn pick_playlist(buf: &mut Buffer, app: &mut App, area: Rect, hit: &mut Hit) {
     *state.offset_mut() = offset;
     let app = &*app;
     let Some(Overlay::PickPlaylist { tracks, state }) = &app.overlay else { return };
-    let left = vec![Span::raw(format!("Add {} to…", count(tracks.len(), "track")))];
+    let left = vec![Span::raw(format!("Add {} to…", plural(tracks.len(), "track")))];
     let bottom = vec![Span::styled("enter add · esc cancel", widgets::dim(app))];
     show(buf, frame(app, rect, left, Vec::new(), bottom), rect);
     let selected = state.selected();
@@ -490,11 +489,9 @@ fn queue_peek(buf: &mut Buffer, app: &mut App, area: Rect, selected: usize, hit:
         Some(rect) => rect,
         None => {
             let bar = hit.bar;
-            let per_track = if app.art.has_graphics() { 2 } else { 1 };
-            let shown = app.queue.up_next(app.queue.len()).len().clamp(1, 8) as u16;
             let above = bar.y > area.y;
             let room = if above { bar.y.saturating_sub(area.y + 1) } else { area.bottom().saturating_sub(bar.bottom() + 1) };
-            let (w, h) = (area.width.saturating_sub(2).min(56), (shown * per_track + 2).min(room));
+            let (w, h) = (area.width.saturating_sub(2).min(56), super::now_playing::up_next_height(app, 8).min(room));
             if w < 24 || h < 3 {
                 return;
             }

@@ -87,8 +87,7 @@ fn plan(app: &App, area: Rect) -> Plan {
     }
     let mut next_h = 0;
     if rest >= 3 * chrome + 8 && !app.queue.up_next(1).is_empty() && app.now_playing().is_some() {
-        let per_track = if app.art.has_graphics() { 2 } else { 1 };
-        next_h = (chrome + per_track * 6).min(rest / 2);
+        next_h = up_next_height(app, 6).min(rest / 2);
         rest -= next_h;
     }
     if rest < chrome + 2 {
@@ -303,6 +302,12 @@ fn ago(secs: u64) -> String {
         _ if d < 730 => format!("{} months ago", d / 30),
         _ => format!("{} years ago", d / 365),
     }
+}
+
+/// Rows Up next takes to list up to `max` upcoming tracks, its border included.
+pub(super) fn up_next_height(app: &App, max: usize) -> u16 {
+    let per_track = if app.art.has_graphics() { 2 } else { 1 };
+    app.queue.up_next(max).len().max(1) as u16 * per_track + 2
 }
 
 /// The tracks that play next: with a cover each when the terminal draws images (two rows: title and

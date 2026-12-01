@@ -37,8 +37,10 @@ const COVER_NAMES: [&str; 6] = ["cover", "folder", "front", "album", "artwork", 
 const ART_DIRS: [&str; 7] = ["covers", "cover", "artwork", "art", "scans", "images", "pictures"];
 /// Transparent covers are flattened onto this.
 const MATTE: [u32; 3] = [24, 24, 28];
-/// Thumbnails kept (the least recently drawn go first) and their size, in pixels per side.
-const MAX_THUMBS: usize = 48;
+/// Thumbnails kept (the least recently drawn go first), loading at once (more wait for a later
+/// frame, so scrolling a long list doesn't start a thread per row) and their size, in pixels per side.
+const MAX_THUMBS: usize = 96;
+const MAX_THUMB_LOADS: usize = 8;
 const THUMB_SIDE: u32 = 128;
 
 /// Embedded front cover (else any embedded picture), else cover/folder/front/album.{jpg,jpeg,png,webp}
@@ -336,6 +338,7 @@ pub struct ArtCache {
     thumb_loads: Option<(Sender<ThumbLoaded>, Receiver<ThumbLoaded>)>,
     /// Counts thumbnail draws, to tell which ones were drawn longest ago.
     thumb_clock: u64,
+    thumbs_loading: usize,
 }
 
 /// A thumbnail's track and its cover, from the thread that loaded it.
@@ -420,6 +423,7 @@ impl ArtCache {
     pub fn poll(&mut self) -> bool {
         let mut thumbs = false;
         while let Some((path, cover)) = self.thumb_loads.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
+            self.thumbs_loading = self.thumbs_loading.saturating_sub(1);
             if let Some(t) = self.thumbs.get_mut(&path) {
                 (t.cover, t.graphic, thumbs) = (Some(cover), None, true);
             }
@@ -527,6 +531,10 @@ impl ArtCache {
         }
         self.thumb_clock += 1;
         if !self.thumbs.contains_key(&track.path) {
+            if self.thumbs_loading >= MAX_THUMB_LOADS {
+                return;
+            }
+            self.thumbs_loading += 1;
             if self.thumbs.len() >= MAX_THUMBS {
                 let oldest = self.thumbs.iter().min_by_key(|(_, t)| t.drawn).map(|(p, _)| p.clone());
                 oldest.map(|p| self.thumbs.remove(&p));

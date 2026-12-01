@@ -435,7 +435,8 @@ struct Motion {
 
 impl Motion {
     fn new(cfg: &VisualizerConfig, dt: f32) -> Motion {
-        let smoothing = cfg.smoothing.max(0.0).min(0.99); // not clamp: NaN must become 0
+        #[allow(clippy::manual_clamp)] // not clamp: NaN must become 0
+        let smoothing = cfg.smoothing.max(0.0).min(0.99);
         let frames = dt * REF_FPS;
         let falloff = cfg.falloff.max(0.0);
         Motion {

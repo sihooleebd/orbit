@@ -25,7 +25,7 @@ Built in Rust with [ratatui](https://ratatui.rs) and [rodio](https://github.com/
   - volume up to 150 %, ReplayGain, short fades on pause and resume
 - **10-band equalizer**: 14 presets plus custom curves. Changes apply live, without glitches.
 - **Now Playing**: big album art next to the details (format, plays and skips, track N of M, when it was added and last played), the lyrics, an **Up next** list with covers, and the visualizer.
-- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with thumbnails in the player bar and Up next; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
+- **Album art**: full resolution in kitty, Ghostty, WezTerm, iTerm2 and sixel terminals, with thumbnails in the player bar, the Queue and Up next; truecolor half-blocks elsewhere. Tracks without a cover get a generated one.
 - **Lyrics**: synced `.lrc` lyrics highlight along with the song, **word by word like karaoke** when they have word timings, with per-track timing offsets. `L` looks up missing ones on [lrclib.net](https://lrclib.net), word timings included where it has them. Shift_JIS, EUC-JP, EUC-KR and GBK lyric files are decoded correctly.
 - **Visualizer**: six styles (bars, mirror, blocks, wave oscilloscope, stereo VU meters, and a cassette deck whose reels turn while it plays), fully tunable, plus a mini spectrum in the player bar.
 - **Queue and playlists**:
@@ -52,7 +52,7 @@ brew install sihooleebd/tap/orbit
 **Cargo:**
 
 ```sh
-cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.5
+cargo install --git https://github.com/sihooleebd/orbit --tag v0.3.6
 ```
 
 Or from a local clone (re-run to update):

@@ -834,10 +834,10 @@ impl App {
             EngineEvent::Started(_) => {}
             EngineEvent::Advanced { from, to } => {
                 self.count_ended(from);
-                if self.queue.advance() != Some(to) {
-                    if let Some(i) = self.queue.tracks.iter().position(|t| *t == to) {
-                        self.queue.jump(i);
-                    }
+                if self.queue.advance() != Some(to)
+                    && let Some(i) = self.queue.tracks.iter().position(|t| *t == to)
+                {
+                    self.queue.jump(i);
                 }
                 self.on_started(to);
             }
@@ -1340,9 +1340,9 @@ impl App {
         Some(ly.lines.get(i)?.time?.as_millis() as i64 + i64::from(ly.offset_ms) + i64::from(self.lyrics_offset_ms))
     }
 
-    /// Sync keys: space when the shown line starts, → skips it, r goes back before it (with a new
-    /// countdown), s plays at half speed, Enter finishes with the taps so far, Esc changes nothing.
-    /// Other keys work as usual.
+    /// Sync keys: space when the shown line starts, → skips to the next line and r goes back before
+    /// this one (both with a countdown), s plays at half speed, Enter finishes with the taps so far,
+    /// Esc changes nothing. Other keys work as usual.
     fn sync_key(&mut self, key: &KeyEvent, action: Option<Action>) -> bool {
         let Some(Overlay::SyncLyrics { line, countdown, .. }) = &self.overlay else { return false };
         let (line, counting) = (*line, countdown.is_some());
@@ -1350,11 +1350,7 @@ impl App {
             (KeyCode::Char(' '), _) if !counting => self.sync_tap(line),
             (KeyCode::Char(' '), _) => {}
             (_, Some(Action::Right)) => match self.lyrics.as_ref().and_then(|l| l.next_sung(line + 1)) {
-                Some(next) => {
-                    if let Some(Overlay::SyncLyrics { line, .. }) = &mut self.overlay {
-                        *line = next;
-                    }
-                }
+                Some(next) => self.sync_cue(next),
                 None => self.end_sync(true),
             },
             (KeyCode::Char('r'), _) => self.sync_cue(line),
@@ -2046,18 +2042,6 @@ impl App {
         self.hit.overlay.map_or(10, |r| r.height.saturating_sub(2).max(1) as isize)
     }
 
-    /// Upper bound for the help scroll: measured by the last frame that drew the help, else
-    /// roughly one line per action, command and custom binding plus headers, minus one page.
-    #[cfg(test)]
-    fn help_max_scroll(&self) -> isize {
-        if let Some(max) = self.hit.help_max {
-            return max as isize;
-        }
-        let categories = Action::ALL.iter().map(|a| a.category()).collect::<std::collections::BTreeSet<_>>().len();
-        let lines = Action::ALL.len() + 2 * categories + command::COMMANDS.len() + self.keymap.command_bindings().len() + 6;
-        (lines as isize - self.overlay_page()).max(0)
-    }
-
     fn navigate(&mut self, a: Action) {
         match self.tab {
             Tab::NowPlaying => {
@@ -2471,10 +2455,10 @@ impl App {
     fn play_now(&mut self, ids: &[TrackId]) {
         let Some(&first) = ids.first() else { return };
         self.queue.insert_next(ids);
-        if self.queue.next() != Some(first) {
-            if let Some(i) = self.queue.tracks.iter().position(|t| *t == first) {
-                self.queue.jump(i);
-            }
+        if self.queue.next() != Some(first)
+            && let Some(i) = self.queue.tracks.iter().position(|t| *t == first)
+        {
+            self.queue.jump(i);
         }
         self.note_skip();
         self.play_queue_current(Duration::ZERO, false);
@@ -4909,9 +4893,7 @@ mod tests {
         assert!(app.overlay.is_none());
 
         // playlist names complete for commands that take one
-        let mut p = Playlist::default();
-        p.name = "Road Trip".into();
-        app.playlists.lists.push(p);
+        app.playlists.lists.push(Playlist { name: "Road Trip".into(), ..Playlist::default() });
         // names with spaces are quoted so the parser reads them as one argument
         assert!(app.completions_for("load ro").contains(&"load \"Road Trip\"".to_string()), "{:?}", app.completions_for("load ro"));
     }
@@ -4937,9 +4919,7 @@ mod tests {
     #[test]
     fn playlist_picker_prompts_and_confirm() {
         let mut app = app_with(4, false);
-        let mut p = Playlist::default();
-        p.name = "Mix".into();
-        app.playlists.lists.push(p);
+        app.playlists.lists.push(Playlist { name: "Mix".into(), ..Playlist::default() });
         app.library_view.track_state.select(Some(1));
         let id = app.library_view.tracks[1];
         app.handle_action(Action::AddToPlaylist);
@@ -5019,10 +4999,8 @@ mod tests {
     fn playlist_view_counts_missing_files() {
         let mut app = app_with(4, false);
         let paths = app.paths_of(&[2, 0]);
-        let mut p = Playlist::default();
-        p.name = "Road".into();
-        p.tracks = vec![paths[0].clone(), PathBuf::from("/nope/gone.mp3"), paths[1].clone()];
-        app.playlists.lists.push(p);
+        let tracks = vec![paths[0].clone(), PathBuf::from("/nope/gone.mp3"), paths[1].clone()];
+        app.playlists.lists.push(Playlist { name: "Road".into(), tracks, ..Playlist::default() });
         app.set_tab(Tab::Playlists);
         app.handle_action(Action::Bottom);
         assert_eq!(app.selected_entry(), Some(PlaylistEntry::User(0)));
@@ -5174,12 +5152,7 @@ mod tests {
         let mut lyrics = Lyrics::default();
         lyrics.synced = true;
         lyrics.lines = (0..20)
-            .map(|i| {
-                let mut line = crate::lyrics::LyricLine::default();
-                line.time = Some(Duration::from_secs(i));
-                line.text = format!("line {i}");
-                line
-            })
+            .map(|i| crate::lyrics::LyricLine { time: Some(Duration::from_secs(i)), text: format!("line {i}"), ..Default::default() })
             .collect();
         app.lyrics = Some(lyrics);
         app.set_tab(Tab::NowPlaying);
@@ -5406,7 +5379,9 @@ mod tests {
         press(&mut app, KeyCode::Char(' '));
         assert_eq!(sync(&app), Some((2, vec![300], false)), "the instrumental break is skipped");
         press(&mut app, KeyCode::Right);
-        assert_eq!(sync(&app).unwrap().0, 3, "→ skips a line");
+        assert_eq!(sync(&app), Some((3, vec![300], true)), "→ skips a line, with a countdown");
+        assert_eq!((app.play_state(), app.position()), (PlayState::Paused, Duration::from_millis(1000)), "4 s before it");
+        count_down(&mut app);
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.speed, 0.5);
         for ms in [5400, 7500] {

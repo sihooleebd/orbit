@@ -15,6 +15,8 @@ use crate::library::{SortKey, Track, TrackId, fmt_duration};
 
 /// Cells left of the columns for the markers.
 const GUTTER: u16 = 2;
+/// Cells for the cover column (a square: two cells wide, one row high) and the space after it.
+const ART: u16 = 3;
 
 /// What the gutter shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,23 @@ pub struct Table<'a> {
     pub gutter: Gutter,
     /// The list's sort, shown as an arrow in the matching column header.
     pub sort: Option<(SortKey, bool)>,
+    /// A cover column after the markers, on terminals that draw images (see `cover_cells`).
+    pub art: bool,
+}
+
+impl Table<'_> {
+    fn art_w(&self, app: &App) -> u16 {
+        if self.art && app.art.has_graphics() { ART } else { 0 }
+    }
+}
+
+/// Where the covers of the visible rows go (empty without a cover column); `body` is what `draw`
+/// returned. The caller draws them, as that needs the art cache mutably.
+pub fn cover_cells(app: &App, t: &Table, body: Rect) -> Vec<(Rect, TrackId)> {
+    if t.art_w(app) == 0 {
+        return Vec::new();
+    }
+    (t.offset..t.ids.len()).zip(body.top()..body.bottom()).map(|(i, y)| (Rect::new(body.x + GUTTER, y, ART - 1, 1), t.ids[i])).collect()
 }
 
 /// Rows available for items in a table drawn in `inner` (one row is the header).
@@ -51,9 +70,10 @@ pub fn draw(buf: &mut Buffer, app: &App, outer: Rect, inner: Rect, t: &Table) ->
     }
     let long = t.ids.iter().any(|id| app.track(*id).is_some_and(|tr| tr.duration.as_secs() >= 3600));
     let fav_w = width(app.icons.favorite).max(1) as u16;
-    let cols = layout(&app.cfg.ui.columns, content.width.saturating_sub(GUTTER), t.ids.len(), long, fav_w);
+    let art = t.art_w(app);
+    let cols = layout(&app.cfg.ui.columns, content.width.saturating_sub(GUTTER + art), t.ids.len(), long, fav_w);
 
-    let mut header = vec![Span::raw(" ".repeat(GUTTER as usize))];
+    let mut header = vec![Span::raw(" ".repeat((GUTTER + art) as usize))];
     for (k, c) in cols.iter().enumerate() {
         if k > 0 {
             header.push(Span::raw(" "));
@@ -92,7 +112,8 @@ fn row_spans<'a>(app: &'a App, t: &Table, cols: &[Col], i: usize, track: &'a Tra
         }
         Gutter::Queue => match app.queue.play_position(i) {
             Some(0) => (Some(Span::styled(app.icons.playing_marker, playing_style)), true, false),
-            Some(k) if k < 10 => {
+            // the order they'll play in, where it isn't the order shown
+            Some(k) if k < 10 && app.queue.shuffle => {
                 let s = if k == 1 { widgets::accent(app) } else { widgets::dim(app) };
                 (Some(Span::styled(k.to_string(), s)), false, false)
             }
@@ -102,7 +123,7 @@ fn row_spans<'a>(app: &'a App, t: &Table, cols: &[Col], i: usize, track: &'a Tra
     };
     let marker = marker.or_else(|| (sel == Sel::Unfocused).then(|| Span::styled(app.icons.selected_marker, widgets::accent(app))));
     let mut spans = fit_spans(marker.into_iter().collect(), GUTTER as usize - 1, false);
-    spans.push(Span::raw(" "));
+    spans.push(Span::raw(" ".repeat(1 + t.art_w(app) as usize)));
 
     // row-wide color: the playing row, else dimmed history, else per-column colors
     let row_fg = if current && app.cfg.ui.highlight_playing {

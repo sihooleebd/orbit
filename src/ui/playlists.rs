@@ -6,13 +6,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use super::library::count;
 use super::text::{fit_spans, width};
 use super::tracks::{self, Gutter, Table};
 use super::widgets::{self, Sel};
 use crate::app::{App, Hit, ListHit, ListTarget, PlPane, PlaylistEntry};
 use crate::keymap::Action;
-use crate::library::fmt_duration;
+use crate::library::{fmt_duration, plural};
 use crate::playlist::Smart;
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
@@ -68,7 +67,7 @@ fn entry_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
         let detail = match e {
             PlaylistEntry::User(j) => app.playlists.lists.get(j).map(|p| {
                 let n = p.tracks.len().to_string();
-                if p.external { format!("ext · {n}") } else { n }
+                if p.external { format!("read-only · {n}") } else { n }
             }),
             // smart playlists are computed on selection; only the selected one has a count
             PlaylistEntry::Smart(_) if selected == Some(i) => Some(app.playlist_view.tracks.len().to_string()),
@@ -105,10 +104,10 @@ fn track_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
     let dim = widgets::dim(app).remove_modifier(Modifier::BOLD);
     let left = vec![
         Span::raw(format!("{icon} {name}")),
-        Span::styled(format!(" · {} · {}", count(len, "track"), fmt_duration(app.lib.total_duration(&pv.tracks))), dim),
+        Span::styled(format!(" · {} · {}", plural(len, "track"), fmt_duration(app.lib.total_duration(&pv.tracks))), dim),
     ];
     let missing = if pv.missing > 0 {
-        vec![Span::styled(format!("! {} missing", count(pv.missing, "file")), Style::new().fg(app.theme.warn))]
+        vec![Span::styled(format!("! {} missing", plural(pv.missing, "file")), Style::new().fg(app.theme.warn))]
     } else {
         Vec::new()
     };
@@ -126,7 +125,8 @@ fn track_list(f: &mut Frame, app: &mut App, rect: Rect, entries: &[PlaylistEntry
         return;
     }
     let pv = &app.playlist_view;
-    let table = Table { ids: &pv.tracks, offset, selected: pv.track_state.selected(), focused, gutter: Gutter::Playing, sort: None };
+    let table =
+        Table { ids: &pv.tracks, offset, selected: pv.track_state.selected(), focused, gutter: Gutter::Playing, sort: None, art: false };
     let body = tracks::draw(buf, app, rect, inner, &table);
     hit.lists.push(ListHit { area: body, target: ListTarget::PlTracks, offset, len });
 }

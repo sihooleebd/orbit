@@ -14,7 +14,7 @@ use super::tracks::{self, Gutter, Table};
 use super::widgets::{self, Sel};
 use crate::app::{App, Hit, LibPane, LibraryView, ListHit, ListTarget};
 use crate::keymap::Action;
-use crate::library::{BrowseMode, fmt_duration};
+use crate::library::{BrowseMode, fmt_duration, plural};
 
 pub fn draw(f: &mut Frame, app: &mut App, area: Rect, hit: &mut Hit) {
     let (browse_col, tracks_col) = visible_columns(&app.library_view, area.width);
@@ -168,7 +168,7 @@ fn track_list(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &
     let group = v.group_state.selected().and_then(|i| v.groups.get(i));
     let name = group.map(|g| g.name.clone()).unwrap_or_else(|| v.mode.label().to_string());
     let len = v.tracks.len();
-    let info = format!(" · {} · {}", count(len, "track"), fmt_duration(app.lib.total_duration(&v.tracks)));
+    let info = format!(" · {} · {}", plural(len, "track"), fmt_duration(app.lib.total_duration(&v.tracks)));
     let left = vec![Span::raw(name), Span::styled(info, widgets::dim(app).remove_modifier(Modifier::BOLD))];
     let arrow = if v.sort_desc { "↓" } else { "↑" };
     let right = vec![Span::styled(format!("{} {arrow}", v.sort.label()), widgets::dim(app))];
@@ -192,6 +192,7 @@ fn track_list(buf: &mut Buffer, app: &mut App, rect: Rect, focused: bool, hit: &
         focused,
         gutter: Gutter::Playing,
         sort: Some((v.sort, v.sort_desc)),
+        art: false,
     };
     let body = tracks::draw(buf, app, rect, inner, &table);
     hit.lists.push(ListHit { area: body, target: ListTarget::LibTracks, offset, len });
@@ -238,10 +239,6 @@ fn empty_library(app: &App, w: usize) -> Vec<Line<'static>> {
         ]));
     }
     lines
-}
-
-pub fn count(n: usize, what: &str) -> String {
-    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
 #[cfg(test)]
